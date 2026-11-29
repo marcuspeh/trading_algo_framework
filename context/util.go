@@ -2,15 +2,7 @@ package context
 
 import (
 	"time"
-
-	"github.com/marcuspeh/trading-framework/order"
 )
-
-func cloneBars(in []order.Bar) []order.Bar {
-	out := make([]order.Bar, len(in))
-	copy(out, in)
-	return out
-}
 
 func sameDate(a, b time.Time) bool {
 	ay, am, ad := a.Date()

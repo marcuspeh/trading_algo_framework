@@ -65,9 +65,7 @@ func (s *StaticBars) Bars(_ context.Context, symbol string, lookback int, asOf t
 	if start < 0 {
 		start = 0
 	}
-	out := make([]order.Bar, end-start)
-	copy(out, list[start:end])
-	return out, nil
+	return list[start:end:end], nil
 }
 
 // BarsBatch returns up to `lookback` bars for each of the symbols.

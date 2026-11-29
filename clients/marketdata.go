@@ -51,10 +51,12 @@ type Market struct {
 	client   MarketSource
 	calendar calendar.Provider
 	timeout  time.Duration
+	horizon  time.Time
 
 	mu       sync.Mutex
 	cache    map[string][]order.Bar
 	coverage map[string]*coverage
+	prefetch map[string]bool
 }
 
 // Compile-time proof that the adapter can also supply prices to a
@@ -74,7 +76,19 @@ func NewMarket(c MarketSource, cal calendar.Provider) *Market {
 		timeout:  DefaultMarketTimeout,
 		cache:    map[string][]order.Bar{},
 		coverage: map[string]*coverage{},
+		prefetch: map[string]bool{},
 	}
+}
+
+// WithHorizon sets the last date the adapter needs bars for.
+//
+// A backtest knows the day it runs to. With a horizon, the adapter
+// fetches a symbol's whole history in one request when it first needs
+// it, rather than a day's worth at a time. One request per symbol
+// instead of one per day.
+func (m *Market) WithHorizon(end time.Time) *Market {
+	m.horizon = end
+	return m
 }
 
 // WithTimeout sets the deadline applied to each call to the service.
@@ -150,13 +164,25 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 		return nil, err
 	}
 
+	// With a horizon, a symbol is fetched for the whole backtest in one
+	// request the first time it is asked for, and served from the cache
+	// after that.
+	fetchTo := to
+	if m.horizon.After(fetchTo) {
+		fetchTo = m.horizon
+	}
+
 	// The symbols are grouped by the window they still need: one the
 	// cache already covers needs no request, and the rest usually share
 	// a single window.
 	groups := map[barWindow][]string{}
 	var covered []string
 	for _, symbol := range symbols {
-		needFrom, needTo := m.neededWindow(symbol, from, to)
+		if m.horizon.After(to) && m.alreadyPrefetched(symbol) {
+			covered = append(covered, symbol)
+			continue
+		}
+		needFrom, needTo := m.neededWindow(symbol, from, fetchTo)
 		if needFrom.After(needTo) {
 			covered = append(covered, symbol)
 			continue
@@ -179,6 +205,9 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 				continue
 			}
 			bars := m.store(symbol, toBars(symbol, r.Bars), w.from)
+			if m.horizon.After(to) {
+				m.markPrefetched(symbol)
+			}
 			trimmed := trimBars(bars, lookback, to)
 			if len(trimmed) == 0 {
 				continue
@@ -200,6 +229,22 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 	}
 
 	return out, nil
+}
+
+// alreadyPrefetched reports whether a symbol's whole history has
+// already been fetched for the horizon.
+func (m *Market) alreadyPrefetched(symbol string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.prefetch[symbol]
+}
+
+// markPrefetched records that a symbol's whole history has been
+// fetched for the horizon.
+func (m *Market) markPrefetched(symbol string) {
+	m.mu.Lock()
+	m.prefetch[symbol] = true
+	m.mu.Unlock()
 }
 
 // barWindow is the range of dates a request covers.
@@ -383,9 +428,7 @@ func trimBars(bars []order.Bar, lookback int, to time.Time) []order.Bar {
 	if start < 0 {
 		start = 0
 	}
-	out := make([]order.Bar, end-start)
-	copy(out, bars[start:end])
-	return out
+	return bars[start:end:end]
 }
 
 // coverage records the range of dates the service has been asked

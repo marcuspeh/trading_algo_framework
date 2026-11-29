@@ -297,25 +297,34 @@ func (e *Engine) nextSession(after time.Time) time.Time {
 }
 
 func (e *Engine) markToMarket(date time.Time) {
-	for _, pos := range e.portfolio.Positions() {
-		bars, err := e.market.Bars(context.Background(), pos.Symbol, 1, date)
-		if err != nil {
-			// Logged rather than swallowed: a stale mark silently
-			// understates the portfolio value for the rest of the day.
-			e.logger.Warn("mark-to-market failed",
-				"symbol", pos.Symbol,
-				"date", date.Format("2006-01-02"),
-				"err", err.Error(),
-			)
-			continue
-		}
-		if len(bars) == 0 {
+	positions := e.portfolio.Positions()
+	if len(positions) == 0 {
+		return
+	}
+
+	symbols := make([]string, 0, len(positions))
+	for _, pos := range positions {
+		symbols = append(symbols, pos.Symbol)
+	}
+
+	bars, err := e.market.BarsBatch(context.Background(), symbols, 1, date)
+	if err != nil {
+		e.logger.Warn("mark-to-market failed",
+			"date", date.Format("2006-01-02"),
+			"err", err.Error(),
+		)
+		return
+	}
+
+	for _, pos := range positions {
+		series, ok := bars[pos.Symbol]
+		if !ok || len(series) == 0 {
 			e.logger.Warn("mark-to-market found no bar",
 				"symbol", pos.Symbol,
 				"date", date.Format("2006-01-02"),
 			)
 			continue
 		}
-		e.portfolio.MarkPrice(pos.Symbol, bars[len(bars)-1].Close)
+		e.portfolio.MarkPrice(pos.Symbol, series[len(series)-1].Close)
 	}
 }

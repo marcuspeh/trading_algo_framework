@@ -174,7 +174,7 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 			// bars than asked for.
 			continue
 		}
-		out[symbol] = cloneBars(bars[len(bars)-lookback:])
+		out[symbol] = bars[len(bars)-lookback : len(bars) : len(bars)]
 	}
 
 	return out, nil
@@ -194,7 +194,7 @@ func (c *ctx) cachedBars(symbol string, lookback int, asOf time.Time) ([]order.B
 	if !ok || !sameDate(cached.asOf, asOf) || len(cached.bars) < lookback {
 		return nil, false
 	}
-	return cloneBars(cached.bars[len(cached.bars)-lookback:]), true
+	return cached.bars[len(cached.bars)-lookback : len(cached.bars) : len(cached.bars)], true
 }
 
 // storeBars caches the bars fetched for a symbol and session.
