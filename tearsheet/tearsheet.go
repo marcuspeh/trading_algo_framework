@@ -25,6 +25,10 @@ type Observer interface {
 
 	// OnFill records a fill.
 	OnFill(f order.Fill)
+
+	// OnMark records the price a position is marked at. It is what an
+	// open position is worth at the moment the run last looked at it.
+	OnMark(symbol string, price float64)
 }
 
 // Point is a sample of the portfolio's value.
@@ -72,6 +76,37 @@ type Trade struct {
 
 	// Duration is how long the trade was open.
 	Duration time.Duration
+}
+
+// OpenPosition is a position the run still holds.
+//
+// It is a position and not a trade: it has no exit yet, so it is not
+// part of the trade statistics.
+type OpenPosition struct {
+	// Symbol is the instrument that is held.
+	Symbol string
+
+	// Side is the direction of the position: "LONG" or "SHORT".
+	Side string
+
+	// Quantity is how much is held.
+	Quantity float64
+
+	// EntryPrice and EntryTime are the price and the moment the
+	// position was opened at.
+	EntryPrice float64
+	EntryTime  time.Time
+
+	// MarkPrice is the last price the position was marked at.
+	MarkPrice float64
+
+	// HasMark reports whether the position was marked at all. Without a
+	// mark the position is worth an unknown amount.
+	HasMark bool
+
+	// Unrealized is the profit or loss the position would realise if it
+	// were closed at its mark. It is zero when there is no mark.
+	Unrealized float64
 }
 
 // Monthly is the return of one calendar month.
@@ -180,4 +215,9 @@ type Report struct {
 	Trades  []Trade
 	Monthly []Monthly
 	Metrics Metrics
+
+	// OpenPositions are the positions the run still held when it ended.
+	// They are marked to market, but they are not trades: they have no
+	// exit, so they are not part of the trade statistics.
+	OpenPositions []OpenPosition
 }

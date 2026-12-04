@@ -301,6 +301,19 @@ footer {
 </section>
 {{end}}
 
+{{if .HasOpen}}
+<section class="card">
+  <h2>Open positions</h2>
+  <p class="caption">The positions still held when the run ended, marked to the last price they were marked at. They are not trades: they have no exit, so their profit and loss is not in the trade statistics above.</p>
+  <div class="scroll">
+    <table>
+      <thead><tr>{{range .OpenHead}}<th>{{.}}</th>{{end}}</tr></thead>
+      <tbody>{{range .OpenRows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}</tbody>
+    </table>
+  </div>
+</section>
+{{end}}
+
 <footer>Generated {{.Generated}} · {{.Mode}} · figures are net of the commission the broker charged.</footer>
 
 </main>

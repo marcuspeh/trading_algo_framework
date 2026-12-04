@@ -326,5 +326,17 @@ func (e *Engine) markToMarket(date time.Time) {
 			continue
 		}
 		e.portfolio.MarkPrice(pos.Symbol, series[len(series)-1].Close)
+		e.observeMark(pos.Symbol, series[len(series)-1].Close)
 	}
+}
+
+// observeMark reports the price a position is marked at.
+//
+// It is what an open position is worth at the end of the run, so the
+// tear sheet can say how much it would realise.
+func (e *Engine) observeMark(symbol string, price float64) {
+	if e.observer == nil {
+		return
+	}
+	e.observer.OnMark(symbol, price)
 }

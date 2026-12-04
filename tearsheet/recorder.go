@@ -1,6 +1,7 @@
 package tearsheet
 
 import (
+	"sort"
 	"sync"
 	"time"
 
@@ -28,12 +29,16 @@ type Recorder struct {
 	fills  []order.Fill
 	trades []Trade
 	lots   map[string][]lot
+	marks  map[string]float64
 	fees   float64
 }
 
 // NewRecorder returns an empty Recorder.
 func NewRecorder() *Recorder {
-	return &Recorder{lots: map[string][]lot{}}
+	return &Recorder{
+		lots:  map[string][]lot{},
+		marks: map[string]float64{},
+	}
 }
 
 // OnEquity records the portfolio's value.
@@ -55,6 +60,17 @@ func (r *Recorder) OnFill(f order.Fill) {
 
 	r.fills = append(r.fills, f)
 	r.match(f)
+}
+
+// OnMark records the price a position is marked at.
+//
+// The mark is what an open position is worth now: the profit or loss it
+// would realise if it were closed at this price.
+func (r *Recorder) OnMark(symbol string, price float64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.marks[symbol] = price
 }
 
 // Events returns the recorded events of the run: the portfolio's value
@@ -192,11 +208,55 @@ func (r *Recorder) Report(meta Meta) Report {
 		Equity: points,
 		Trades: trades,
 	}
+	report.OpenPositions = r.openPositions()
 	report.Daily = dailyCloses(points)
 	report.Drawdown = drawdown(report.Daily)
 	report.Metrics = computeMetrics(points, report.Daily, trades, r.fees, r.openLots())
 	report.Monthly = monthlyReturns(points)
 	return report
+}
+
+// openPositions are the lots the recorder still holds, marked to the
+// last price each symbol was marked at.
+//
+// They are listed lot by lot, oldest first: a position that was added to
+// has more than one entry, and each of them has its own price and its
+// own age.
+func (r *Recorder) openPositions() []OpenPosition {
+	out := []OpenPosition{}
+	for symbol, lots := range r.lots {
+		for _, l := range lots {
+			if l.quantity <= 0 {
+				continue
+			}
+			pos := OpenPosition{
+				Symbol:     symbol,
+				Side:       sideLabel(l.side),
+				Quantity:   l.quantity,
+				EntryPrice: l.price,
+				EntryTime:  l.at,
+			}
+			if mark, ok := r.marks[symbol]; ok {
+				pos.MarkPrice = mark
+				pos.HasMark = true
+				pnl := (mark - l.price) * l.quantity
+				if l.side == order.Sell {
+					// A short profits when the price falls.
+					pnl = -pnl
+				}
+				pos.Unrealized = pnl
+			}
+			out = append(out, pos)
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Symbol != out[j].Symbol {
+			return out[i].Symbol < out[j].Symbol
+		}
+		return out[i].EntryTime.Before(out[j].EntryTime)
+	})
+	return out
 }
 
 // openLots is how many open lots the recorder holds. It is called with

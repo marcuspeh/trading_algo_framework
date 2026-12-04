@@ -176,6 +176,13 @@ func (w *Writer) OnFill(f order.Fill) {
 	w.save(context.Background())
 }
 
+// OnMark records the price a position is marked at.
+func (w *Writer) OnMark(symbol string, price float64) {
+	w.mu.Lock()
+	w.rec.OnMark(symbol, price)
+	w.mu.Unlock()
+}
+
 // Flush writes the tear sheet for the day the run is in.
 //
 // A run that ended on a day it never sampled still gets a file: an

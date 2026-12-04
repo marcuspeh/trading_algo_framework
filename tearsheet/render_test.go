@@ -95,6 +95,29 @@ func TestRender_SurvivesARunWithNothingInIt(t *testing.T) {
 	}
 }
 
+// TestRender_WritesTheOpenPositions checks that the positions a run
+// still holds are on its page: they are not trades, but they are worth
+// knowing about.
+func TestRender_WritesTheOpenPositions(t *testing.T) {
+	r := NewRecorder()
+	r.OnEquity(day(1), 10_000)
+	r.OnFill(order.Fill{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Price: 100, Time: day(1)})
+	r.OnMark("AAPL", 120)
+	r.OnEquity(day(2), 10_200)
+
+	var b strings.Builder
+	if err := Render(&b, r.Report(Meta{Mode: "backtest", Currency: "USD"})); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+
+	page := b.String()
+	for _, want := range []string{"Open positions", "AAPL", "LONG", "$200.00"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("expected the page to contain %q", want)
+		}
+	}
+}
+
 func TestWriter_WritesTheFile(t *testing.T) {
 	dir := t.TempDir()
 	w := NewWriter(dir, func(day time.Time) string {

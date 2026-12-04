@@ -132,3 +132,76 @@ func TestRecorder_ExposureCountsTheDaysWithAPosition(t *testing.T) {
 		t.Errorf("expected an exposure of 0.5, got %v", rep.Metrics.Exposure)
 	}
 }
+
+func TestRecorder_ReportsTheOpenPositions(t *testing.T) {
+	r := NewRecorder()
+
+	r.OnFill(order.Fill{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Price: 100, Time: day(2)})
+	r.OnMark("AAPL", 120)
+
+	rep := r.Report(Meta{})
+	if len(rep.OpenPositions) != 1 {
+		t.Fatalf("expected 1 open position, got %d", len(rep.OpenPositions))
+	}
+
+	pos := rep.OpenPositions[0]
+	if pos.Symbol != "AAPL" {
+		t.Errorf("expected AAPL, got %q", pos.Symbol)
+	}
+	if pos.Side != "LONG" {
+		t.Errorf("expected a LONG position, got %q", pos.Side)
+	}
+	if pos.Quantity != 10 {
+		t.Errorf("expected 10 held, got %v", pos.Quantity)
+	}
+	if pos.EntryPrice != 100 {
+		t.Errorf("expected an entry at 100, got %v", pos.EntryPrice)
+	}
+	if !pos.HasMark {
+		t.Fatal("expected the position to be marked")
+	}
+	if pos.MarkPrice != 120 {
+		t.Errorf("expected a mark of 120, got %v", pos.MarkPrice)
+	}
+	if pos.Unrealized != 200 {
+		t.Errorf("expected an unrealized profit of 200, got %v", pos.Unrealized)
+	}
+}
+
+// A position with no mark is worth an unknown amount: it is reported,
+// but without a price and without a profit or loss.
+func TestRecorder_OpenPositionWithoutAMark(t *testing.T) {
+	r := NewRecorder()
+
+	r.OnFill(order.Fill{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Price: 100, Time: day(2)})
+
+	rep := r.Report(Meta{})
+	if len(rep.OpenPositions) != 1 {
+		t.Fatalf("expected 1 open position, got %d", len(rep.OpenPositions))
+	}
+	if rep.OpenPositions[0].HasMark {
+		t.Error("expected the position to have no mark")
+	}
+	if rep.OpenPositions[0].Unrealized != 0 {
+		t.Errorf("expected no unrealized profit, got %v", rep.OpenPositions[0].Unrealized)
+	}
+}
+
+// A short profits when the price falls.
+func TestRecorder_OpenShortProfitsWhenPriceFalls(t *testing.T) {
+	r := NewRecorder()
+
+	r.OnFill(order.Fill{Symbol: "AAPL", Side: order.Sell, Quantity: 10, Price: 100, Time: day(2)})
+	r.OnMark("AAPL", 90)
+
+	rep := r.Report(Meta{})
+	if len(rep.OpenPositions) != 1 {
+		t.Fatalf("expected 1 open position, got %d", len(rep.OpenPositions))
+	}
+	if rep.OpenPositions[0].Side != "SHORT" {
+		t.Errorf("expected a SHORT position, got %q", rep.OpenPositions[0].Side)
+	}
+	if rep.OpenPositions[0].Unrealized != 100 {
+		t.Errorf("expected an unrealized profit of 100, got %v", rep.OpenPositions[0].Unrealized)
+	}
+}

@@ -46,10 +46,13 @@ type pageData struct {
 	MonthlyRows [][]string
 	TradeHead   []string
 	TradeRows   [][]string
+	OpenHead    []string
+	OpenRows    [][]string
 
 	HasEquity  bool
 	HasMonthly bool
 	HasTrades  bool
+	HasOpen    bool
 }
 
 // tile is one number in the row under the hero.
@@ -117,6 +120,11 @@ func buildPage(rep Report) (*pageData, error) {
 			tile{Label: "Worst trade", Value: money(m.WorstTrade, cur)},
 		)
 	}
+	if len(rep.OpenPositions) > 0 {
+		d.Tiles = append(d.Tiles,
+			tile{Label: "Open positions", Value: fmt.Sprintf("%d", len(rep.OpenPositions))},
+		)
+	}
 
 	eq, eqData, err := equityChart(rep, cur)
 	if err != nil {
@@ -133,10 +141,12 @@ func buildPage(rep Report) (*pageData, error) {
 	d.MonthlySVG, d.MonthlyHead, d.MonthlyRows = monthlyChart(rep, cur)
 
 	d.TradeHead, d.TradeRows = tradeTable(rep, cur)
+	d.OpenHead, d.OpenRows = openTable(rep, cur)
 
 	d.HasEquity = len(rep.Daily) > 0
 	d.HasMonthly = len(rep.Monthly) > 0
 	d.HasTrades = len(rep.Trades) > 0
+	d.HasOpen = len(rep.OpenPositions) > 0
 	return d, nil
 }
 
@@ -387,6 +397,46 @@ func tradeTable(rep Report, cur string) ([]string, [][]string) {
 			money(t.PnL, cur),
 			signedPct(t.ReturnPct/100, 2),
 			humanDuration(t.Duration),
+		})
+	}
+	return head, rows
+}
+
+// openTable lists the positions the run still held when it ended.
+//
+// A position with no mark is worth an unknown amount, so it is shown
+// without one rather than at a price of zero.
+func openTable(rep Report, cur string) ([]string, [][]string) {
+	head := []string{"Symbol", "Side", "Qty", "Entry", "Mark", "Unrealized", "Return", "Held"}
+	rows := make([][]string, 0, len(rep.OpenPositions))
+
+	// How long a position was held is measured to the end of the run:
+	// the last sample of the portfolio's value is when the run ended.
+	end := rep.Meta.End
+	if len(rep.Equity) > 0 {
+		end = rep.Equity[len(rep.Equity)-1].Time
+	}
+
+	for _, p := range rep.OpenPositions {
+		mark := "—"
+		unrealized := "—"
+		returnPct := "—"
+		if p.HasMark {
+			mark = group(p.MarkPrice, 2)
+			unrealized = money(p.Unrealized, cur)
+			if capital := p.EntryPrice * p.Quantity; capital != 0 {
+				returnPct = signedPct(p.Unrealized/capital, 2)
+			}
+		}
+		rows = append(rows, []string{
+			p.Symbol,
+			p.Side,
+			trimNum(p.Quantity),
+			p.EntryTime.Format("2006-01-02") + " @ " + group(p.EntryPrice, 2),
+			mark,
+			unrealized,
+			returnPct,
+			humanDuration(end.Sub(p.EntryTime)),
 		})
 	}
 	return head, rows
