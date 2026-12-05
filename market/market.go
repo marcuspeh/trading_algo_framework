@@ -33,3 +33,19 @@ type Client interface {
 type BarProvider interface {
 	Bar(symbol string, date time.Time) (order.Bar, bool)
 }
+
+// Prefetcher is a market client that can be told how far ahead to
+// prefetch its history.
+//
+// A backtest reads a fixed window, so a client that can prefetch fills
+// its cache a chunk at a time and asks the service once per chunk
+// rather than once per session. The App sets the horizon when it
+// builds the backtest stack.
+//
+// A prefetch does not shorten the series the client serves: every read
+// is trimmed to the session it was asked for, so a bar the strategy
+// has not reached yet is never in its hands.
+type Prefetcher interface {
+	// SetHorizon sets the last date the client needs bars for.
+	SetHorizon(end time.Time)
+}

@@ -114,7 +114,10 @@ func (c *ctx) Mode() job.Mode {
 //
 // A symbol with less history than was asked for - or with none at all
 // - is left out of the map, so an indicator is never silently computed
-// over fewer bars than asked for. The error is for a request the
+// over fewer bars than asked for. A symbol with no bar for the session
+// is left out for the same reason: it has no price for the session,
+// and a stale close handed over as if it were the session's would size
+// an order the broker cannot fill. The error is for a request the
 // framework could not make at all: an empty list of symbols, a
 // lookback that is not positive, or a blank symbol.
 //
@@ -170,14 +173,33 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 		sort.SliceStable(bars, func(i, j int) bool {
 			return bars[i].Timestamp.Before(bars[j].Timestamp)
 		})
-		c.storeBars(symbol, asOf, bars)
 
 		if len(bars) < lookback {
 			// The symbol has a shorter history than was asked for, so
 			// it is left out rather than silently computed over fewer
 			// bars than asked for.
+			c.storeBars(symbol, asOf, bars)
 			continue
 		}
+
+		if !sameDate(bars[len(bars)-1].Timestamp, asOf) {
+			// The symbol has no bar for the session, so it has no
+			// price for it. A stale close handed over as if it were
+			// the session's would size an order the broker cannot
+			// fill, so the symbol is left out and the gap is said out
+			// loud.
+			//
+			// The series is not cached either: it would otherwise be
+			// served again for this session, stale close and all.
+			c.logger.Warn("symbol has no bar for the session",
+				"symbol", symbol,
+				"session", asOf.Format("2006-01-02"),
+				"last_bar", bars[len(bars)-1].Timestamp.Format("2006-01-02"),
+			)
+			continue
+		}
+
+		c.storeBars(symbol, asOf, bars)
 		out[symbol] = bars[len(bars)-lookback : len(bars) : len(bars)]
 	}
 

@@ -161,9 +161,11 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 	for _, sym := range syms {
 		b, ok := bars[sym]
 		if !ok {
-			// A name without enough history has no crossover yet. It
-			// is skipped, not fatal: the universe is wider than the
-			// history the service has collected.
+			// A name with no bar for the session has no crossover
+			// yet: either it has no history at all, or the service has
+			// not published its bar for the session. It is skipped,
+			// not fatal: the universe is wider than the history the
+			// service has collected.
 			noHistory = append(noHistory, sym)
 			continue
 		}
@@ -172,7 +174,7 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 	if len(noHistory) > 0 {
 		ctx.Logger().Warn("symbols skipped",
 			"count", len(noHistory),
-			"reason", "not enough history",
+			"reason", "no bar for the session",
 			"examples", names(noHistory),
 		)
 	}

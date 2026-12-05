@@ -29,6 +29,20 @@ const DefaultMarketTimeout = 30 * time.Second
 // symbol's worth of deadline.
 const maxBatchTimeout = 10 * time.Minute
 
+// prefetchChunkDays is how many calendar days ahead of a request the
+// adapter prefetches.
+//
+// The prefetch is done in chunks rather than in one request for the
+// whole horizon: a horizon spanning nine years would ask the service
+// for millions of bars in a single response, which is more than the
+// service can answer in one piece. A chunk keeps each response to a
+// size the service can serve, and still leaves the adapter asking it
+// once per chunk rather than once per session.
+const prefetchChunkDays = 180
+
+// secondsPerDay is how many seconds a calendar day holds.
+const secondsPerDay = 24 * 60 * 60
+
 // MarketSource is the subset of marketdata.Client functionality the
 // market adapter needs. It mirrors the SDK's three public methods.
 type MarketSource interface {
@@ -99,8 +113,21 @@ func (m *Market) WithLogger(l job.Logger) *Market {
 // it, rather than a day's worth at a time. One request per symbol
 // instead of one per day.
 func (m *Market) WithHorizon(end time.Time) *Market {
-	m.horizon = end
+	m.SetHorizon(end)
 	return m
+}
+
+// SetHorizon sets the last date the adapter needs bars for.
+//
+// A backtest knows the day it runs to, so the adapter is told how far
+// ahead to prefetch: it fills its cache a chunk at a time, and asks
+// the service once per chunk instead of once per session.
+//
+// The horizon does not shorten the series the adapter serves. Every
+// read is trimmed to the session it was asked for, so a bar the
+// strategy has not reached yet is never in its hands.
+func (m *Market) SetHorizon(end time.Time) {
+	m.horizon = end
 }
 
 // WithTimeout sets the deadline applied to each call to the service.
@@ -137,7 +164,15 @@ func (m *Market) Bars(ctx context.Context, symbol string, lookback int, asOf tim
 		return nil, err
 	}
 
-	bars, err := m.barsIn(ctx, symbol, from, to)
+	// With a horizon the adapter prefetches ahead of the session, so the
+	// service is asked for a chunk of history rather than for one more
+	// bar every day.
+	fetchTo, err := m.prefetchEnd(to)
+	if err != nil {
+		return nil, err
+	}
+
+	bars, err := m.barsIn(ctx, symbol, from, fetchTo)
 	if err != nil {
 		return nil, err
 	}
@@ -183,14 +218,15 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 		return nil, err
 	}
 
-	// With a horizon, a symbol is fetched for the whole backtest in one
-	// request the first time it is asked for, and served from the cache
-	// after that. A series the service answered only part of is asked
-	// for again, exactly as it is without a horizon: the cache records
-	// what the service actually returned, not what was asked for.
-	fetchTo := to
-	if m.horizon.After(fetchTo) {
-		fetchTo = m.horizon
+	// With a horizon, a symbol is fetched ahead of the session it was
+	// asked for, so the service is asked once per chunk of history
+	// rather than once per session. A series the service answered only
+	// part of is asked for again, exactly as it is without a horizon:
+	// the cache records what the service actually returned, not what was
+	// asked for.
+	fetchTo, err := m.prefetchEnd(to)
+	if err != nil {
+		return nil, err
 	}
 
 	// The symbols are grouped by the window they still need: one the
@@ -425,11 +461,17 @@ func toBars(symbol string, bars []marketdata.Bar) []order.Bar {
 
 // trimBars returns the most recent `lookback` bars at or before `to`.
 //
+// The bars of a session are the bars dated that session: a daily bar's
+// timestamp marks a day, it is not an instant within it. The comparison
+// is therefore on the calendar date, the same rule the bar lookup
+// uses, so the series a strategy reads and the price a fill happens at
+// always agree on which session a bar belongs to.
+//
 // The result is a window onto bars, not a copy of them: a caller must
 // not write to the bars it is given.
 func trimBars(bars []order.Bar, lookback int, to time.Time) []order.Bar {
 	end := len(bars)
-	for end > 0 && bars[end-1].Timestamp.After(to) {
+	for end > 0 && afterDay(bars[end-1].Timestamp, to) {
 		end--
 	}
 	if end == 0 {
@@ -507,6 +549,20 @@ func sameDay(a, b time.Time) bool {
 	return ay == by && am == bm && ad == bd
 }
 
+// afterDay reports whether a bar is dated after the given date.
+func afterDay(bar, day time.Time) bool {
+	by, bm, bd := bar.Date()
+	dy, dm, dd := day.Date()
+	switch {
+	case by != dy:
+		return by > dy
+	case bm != dm:
+		return bm > dm
+	default:
+		return bd > dd
+	}
+}
+
 // nyseDay returns midnight of the given date on the NYSE calendar.
 func nyseDay(t time.Time) time.Time {
 	y, m, d := t.Date()
@@ -552,6 +608,86 @@ func (m *Market) windowFor(lookback int, asOf time.Time) (from, to time.Time, er
 		candidate = candidate.AddDate(0, 0, -1)
 	}
 	return candidate, to, nil
+}
+
+// prefetchEnd returns the last date the adapter asks the service for.
+//
+// Without a horizon there is nothing to prefetch: the adapter asks for
+// the session it was asked about and no further.
+//
+// With a horizon it is the end of the chunk the session falls in,
+// capped by the horizon. The chunk is what the cache is asked to cover,
+// and every request inside the same chunk asks for the same window, so
+// the service is asked once per chunk rather than once per session.
+//
+// The window is wider than the session, and the service applies the
+// corporate actions that fall inside the window it was asked for. The
+// bars of a chunk are therefore adjusted as of the chunk's end: they
+// are adjusted together, so the series is continuous within a chunk,
+// and a chunk boundary is the one place a price can step.
+func (m *Market) prefetchEnd(to time.Time) (time.Time, error) {
+	if !m.horizon.After(to) {
+		return to, nil
+	}
+
+	end := m.horizon
+	if chunk := chunkEnd(to, prefetchChunkDays); chunk.Before(end) {
+		end = chunk
+	}
+
+	// The end of a chunk has to be a session: the service has no bar
+	// for a date the exchange did not trade on, and the adapter would
+	// then ask for that one date again on every day of the chunk.
+	end, err := m.lastTradingDay(end)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if end.Before(to) {
+		return to, nil
+	}
+	return end, nil
+}
+
+// lastTradingDay returns the last trading day on or before the given
+// date.
+//
+// It walks back a session at a time, so a date the calendar cannot
+// answer for is not walked back forever.
+func (m *Market) lastTradingDay(at time.Time) (time.Time, error) {
+	if m.calendar == nil {
+		return time.Time{}, fmt.Errorf("market adapter: nil calendar provider")
+	}
+	for i := 0; i < 14; i++ {
+		trading, err := m.calendar.TradingDay(at)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("market adapter: calendar: %w", err)
+		}
+		if trading {
+			return at, nil
+		}
+		at = at.AddDate(0, 0, -1)
+	}
+	return at, nil
+}
+
+// chunkEnd returns the last date of the chunk that contains the given
+// date.
+//
+// The chunks are fixed: each one is chunkDays calendar days long,
+// counted from the Unix epoch. Every request made inside the same
+// chunk therefore asks the service for the same window, which is what
+// lets one request cover a whole chunk instead of the adapter chasing
+// the request forward one session at a time.
+func chunkEnd(at time.Time, chunkDays int) time.Time {
+	if chunkDays <= 0 {
+		return at
+	}
+	y, m, d := at.Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / secondsPerDay
+	end := (day/int64(chunkDays) + 1) * int64(chunkDays)
+	last := time.Unix((end-1)*secondsPerDay, 0).UTC()
+	y, m, d = last.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, clock.NYSE)
 }
 
 // Universe is the subset of marketdata.Client functionality the

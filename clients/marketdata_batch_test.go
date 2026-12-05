@@ -272,3 +272,76 @@ func TestMarket_HorizonServesAWholeSeriesFromTheCache(t *testing.T) {
 		t.Fatalf("the service was asked %d times, want 1", len(batches))
 	}
 }
+
+// tradingDays returns the given number of trading days from the date.
+func tradingDays(from time.Time, count int) []time.Time {
+	out := make([]time.Time, 0, count)
+	for d := from; len(out) < count; d = d.AddDate(0, 0, 1) {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// A horizon prefetches: the service is asked once for a chunk of
+// history rather than once per session.
+//
+// Without it, a backtest that walks the calendar asks the service for
+// one more bar per symbol per day, and the service's per-symbol work -
+// it reads a file per ticker-year - is paid again on every day of the
+// run.
+func TestMarket_HorizonPrefetchesInsteadOfAskingEverySession(t *testing.T) {
+	dates := tradingDays(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), 300)
+	svc := &batchService{dates: dates}
+	srv := httptest.NewServer(svc.handler())
+	defer srv.Close()
+
+	m := clients.NewMarket(marketdata.NewClient(srv.URL), published.New()).
+		WithHorizon(dates[len(dates)-1])
+
+	for _, d := range dates[200:300] {
+		got, err := m.BarsBatch(context.Background(), []string{"AAPL"}, 200, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got["AAPL"]) != 200 {
+			t.Fatalf("%s: got %d bars, want 200", d.Format("2006-01-02"), len(got["AAPL"]))
+		}
+	}
+
+	// A hundred sessions inside one chunk of history: the service is
+	// asked a handful of times, not a hundred.
+	if batches := len(svc.requested()); batches > 5 {
+		t.Errorf("the service was asked %d times for 100 sessions, want a handful", batches)
+	}
+}
+
+// A prefetch reaches ahead of the session, but the series a caller is
+// given never does: the bars end at the session the caller asked for.
+func TestMarket_HorizonPrefetchDoesNotReachPastTheSession(t *testing.T) {
+	dates := tradingDays(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), 300)
+	svc := &batchService{dates: dates}
+	srv := httptest.NewServer(svc.handler())
+	defer srv.Close()
+
+	m := clients.NewMarket(marketdata.NewClient(srv.URL), published.New()).
+		WithHorizon(dates[len(dates)-1])
+
+	for _, d := range dates[200:300] {
+		got, err := m.BarsBatch(context.Background(), []string{"AAPL"}, 200, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bars := got["AAPL"]
+		if len(bars) == 0 {
+			t.Fatalf("%s: no bars", d.Format("2006-01-02"))
+		}
+		last := bars[len(bars)-1]
+		if last.Timestamp.Format("2006-01-02") != d.Format("2006-01-02") {
+			t.Errorf("%s: the newest bar is %s, want the session's own bar",
+				d.Format("2006-01-02"), last.Timestamp.Format("2006-01-02"))
+		}
+	}
+}

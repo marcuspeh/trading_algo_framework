@@ -74,6 +74,53 @@ func TestApp_BacktestEndToEnd(t *testing.T) {
 	}
 }
 
+// prefetchingMarket is a market client that can be told how far ahead
+// to prefetch.
+type prefetchingMarket struct {
+	fakeMarket
+	horizon time.Time
+}
+
+func (m *prefetchingMarket) Bar(string, time.Time) (order.Bar, bool) {
+	return order.Bar{}, false
+}
+
+func (m *prefetchingMarket) SetHorizon(end time.Time) { m.horizon = end }
+
+// The backtest tells the market client how far ahead to prefetch.
+//
+// A client that can prefetch fills its cache a chunk at a time, so the
+// service is asked once per chunk of history rather than once per
+// session - which is what makes a long backtest bearable.
+func TestApp_BacktestTellsTheMarketHowFarToPrefetch(t *testing.T) {
+	mkt := &prefetchingMarket{}
+	a := app.NewApp(
+		app.WithCalendarProvider(published.New()),
+		app.WithBacktest(app.BacktestConfig{
+			Start:        time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC),
+			End:          time.Date(2024, 1, 4, 0, 0, 0, 0, time.UTC),
+			StartingCash: 10_000,
+			BarSource:    fakeBars{},
+		}),
+		app.WithMarketClient(mkt),
+		app.WithUniverseClient(fakeUniverse{}),
+		app.WithConfigClient(fakeConfig{}),
+		app.WithTearsheetDir(t.TempDir()),
+	)
+	if err := a.RegisterJob(job.Job{
+		Name: "demo", Time: job.Time(16, 0), Handler: noopJob,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	want := time.Date(2024, 1, 4, 0, 0, 0, 0, time.UTC)
+	if !mkt.horizon.Equal(want) {
+		t.Errorf("horizon=%v want %v", mkt.horizon, want)
+	}
+}
+
 func TestApp_LiveRequiresBroker(t *testing.T) {
 	a := app.NewApp(
 		app.WithCalendarProvider(published.New()),

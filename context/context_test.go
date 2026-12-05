@@ -2,13 +2,15 @@ package context_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/marcuspeh/trading-framework/calendar/published"
 	"github.com/marcuspeh/trading-framework/clock"
 	tfcontext "github.com/marcuspeh/trading-framework/context"
-	"github.com/marcuspeh/trading-framework/calendar/published"
 	"github.com/marcuspeh/trading-framework/job"
 	"github.com/marcuspeh/trading-framework/order"
 )
@@ -369,6 +371,13 @@ func (m *batchMarket) callCount(symbol string) int {
 // newBatchCtx builds a Context over a market that serves the symbols.
 func newBatchCtx(t *testing.T, mkt *batchMarket) job.Context {
 	t.Helper()
+	return newBatchCtxWithLogger(t, mkt, nopLogger{})
+}
+
+// newBatchCtxWithLogger builds a Context over a market that serves the
+// symbols, with a logger of the caller's choosing.
+func newBatchCtxWithLogger(t *testing.T, mkt *batchMarket, log job.Logger) job.Context {
+	t.Helper()
 	c, err := tfcontext.New(tfcontext.Options{
 		Calendar:  published.New(),
 		Clock:     &backtestClock{t: time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC)},
@@ -376,7 +385,7 @@ func newBatchCtx(t *testing.T, mkt *batchMarket) job.Context {
 		Market:    mkt,
 		Universe:  &fakeUniverse{},
 		Config:    fakeConfig{},
-		Logger:    nopLogger{},
+		Logger:    log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -429,6 +438,66 @@ func TestContext_BarsLeavesOutASymbolTheMarketCannotServe(t *testing.T) {
 	}
 	if _, ok := got["AAPL"]; !ok {
 		t.Fatal("AAPL should be in the map")
+	}
+}
+
+// captureLogger keeps the lines the Context logged.
+type captureLogger struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (c *captureLogger) Info(msg string, fields ...any)  { c.add(msg, fields) }
+func (c *captureLogger) Warn(msg string, fields ...any)  { c.add(msg, fields) }
+func (c *captureLogger) Error(msg string, fields ...any) { c.add(msg, fields) }
+
+func (c *captureLogger) add(msg string, fields []any) {
+	line := msg
+	for i := 0; i+1 < len(fields); i += 2 {
+		line += fmt.Sprintf(" %v=%v", fields[i], fields[i+1])
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lines = append(c.lines, line)
+}
+
+func (c *captureLogger) said(word string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, line := range c.lines {
+		if strings.Contains(line, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// A symbol with no bar for the session has no price for it: it is left
+// out rather than handed over with a stale close, and the gap is said
+// out loud.
+//
+// A stale close sizes an order the broker cannot fill: the fill
+// happens at the session's close, and the session has no bar.
+func TestContext_BarsLeavesOutASymbolWithNoBarForTheSession(t *testing.T) {
+	mkt := &batchMarket{bars: map[string][]order.Bar{
+		"AAPL": {{Timestamp: time.Date(2024, 1, 9, 0, 0, 0, 0, time.UTC), Close: 100}},
+		"MSFT": {{Timestamp: time.Date(2024, 1, 8, 0, 0, 0, 0, time.UTC), Close: 200}},
+	}}
+	log := &captureLogger{}
+	c := newBatchCtxWithLogger(t, mkt, log)
+
+	got, err := c.Bars([]string{"AAPL", "MSFT"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["MSFT"]; ok {
+		t.Error("a symbol with no bar for the session should not be in the map")
+	}
+	if _, ok := got["AAPL"]; !ok {
+		t.Error("AAPL should be in the map")
+	}
+	if !log.said("MSFT") {
+		t.Errorf("the symbol with no bar for the session was not reported: %v", log.lines)
 	}
 }
 

@@ -245,7 +245,10 @@ the strategy and the fill model can never see different ones.
 
 `ctx.Bars(symbols, n)` returns the bars of each symbol as a map. A symbol
 with fewer than `n` bars is left out of the map, rather than returned as a
-short history an indicator would silently be computed over:
+short history an indicator would silently be computed over. A symbol with no
+bar for the session is left out for the same reason: it has no price for the
+session, and a stale close handed over as if it were the session's would size
+an order the broker cannot fill.
 
 ```go
 bars, err := ctx.Bars([]string{"AAPL", "MSFT"}, 20)
@@ -264,8 +267,11 @@ of a whole universe pays for one round trip rather than one request per
 name.
 
 The adapter keeps what it has fetched and asks the service only for what is
-missing, so a backtest costs one bar per symbol per day rather than a
-window.
+missing. A backtest knows the window it runs over, so it tells the adapter
+how far ahead to prefetch, and the adapter fills its cache a chunk of
+history at a time: the service is asked once per chunk rather than once per
+session. Without that, a nine-year backtest asks the service for one more
+bar per symbol per day, which is what makes it slow.
 
 A market client implements `market.Client`, which serves one symbol at a
 time and a set of them at once:

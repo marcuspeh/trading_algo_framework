@@ -217,3 +217,67 @@ func recentSessions() []time.Time {
 	}
 	return out
 }
+
+// horizonRecordingBars is a market client that can prefetch, and
+// remembers whether it was ever told to.
+type horizonRecordingBars struct {
+	*clients.StaticBars
+	mu      sync.Mutex
+	horizon time.Time
+	told    bool
+}
+
+func (m *horizonRecordingBars) SetHorizon(end time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.horizon, m.told = end, true
+}
+
+func (m *horizonRecordingBars) wasTold() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.told
+}
+
+// A live run has no window to prefetch.
+//
+// The prefetch exists because a backtest reads a fixed window and would
+// otherwise ask the service for one more bar per symbol per day. A live
+// run reads the market as it comes, so the market client must be left
+// to fetch what the run actually asks for.
+func TestApp_LiveDoesNotPrefetch(t *testing.T) {
+	b := &liveFakeBroker{nav: 100_000}
+
+	bars := map[string][]order.Bar{}
+	for _, d := range recentSessions() {
+		bars["AAPL"] = append(bars["AAPL"], order.Bar{
+			Symbol: "AAPL", Timestamp: d, Close: 50,
+		})
+	}
+	mkt := &horizonRecordingBars{StaticBars: clients.NewStaticBars(bars)}
+
+	a := NewApp(
+		WithCalendarProvider(published.New()),
+		WithLive(LiveConfig{Broker: b}),
+		WithMarketClient(mkt),
+		WithUniverseClient(liveFakeUniverse{}),
+		WithConfigClient(liveFakeConfig{}),
+		WithTearsheetDir(t.TempDir()),
+	)
+	if err := a.RegisterJob(job.Job{
+		Name: "noop", Time: job.Time(16, 0),
+		Handler: func(job.Context, time.Time) ([]order.Order, error) { return nil, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := a.RunContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v", err)
+	}
+
+	if mkt.wasTold() {
+		t.Errorf("a live run told the market client to prefetch to %v", mkt.horizon)
+	}
+}

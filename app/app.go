@@ -112,6 +112,16 @@ func (a *App) resolveBacktest() error {
 		bars = provider
 	}
 
+	// The backtest knows the window it runs over, so the market client
+	// is told how far ahead to prefetch. A client that can prefetch
+	// fills its cache a chunk at a time, and asks the service once per
+	// chunk rather than once per session: without this the service is
+	// asked for one more bar per symbol per day, which is what makes a
+	// long backtest slow.
+	if p, ok := a.market.(market.Prefetcher); ok {
+		p.SetHorizon(cfg.End)
+	}
+
 	a.btClock = clock.NewBacktest(clock.StartOfDay(cfg.Start))
 	a.clock = a.btClock
 	a.portfolio = portfolio.NewBacktest(cfg.StartingCash)
