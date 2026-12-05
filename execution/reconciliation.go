@@ -153,7 +153,10 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Result, error) {
 // value of the positions.
 //
 // The marks come from the same session the strategy sees, so the
-// derived cash and the strategy's view of the account agree.
+// derived cash and the strategy's view of the account agree. A mark has
+// to be that session's own bar: when the service has not published it
+// yet, the newest bar it has is an earlier session's, and valuing a
+// position at it would leave the cash quietly wrong.
 func (r *Reconciler) deriveCash(ctx context.Context, nav float64, hasNav bool, positions []order.Position) (float64, bool) {
 	if !hasNav || r.prices == nil || r.session == nil {
 		return 0, false
@@ -176,9 +179,29 @@ func (r *Reconciler) deriveCash(ctx context.Context, nav float64, hasNav bool, p
 			)
 			return 0, false
 		}
-		marketValue += pos.Quantity * bars[len(bars)-1].Close
+		mark := bars[len(bars)-1]
+		if !sameDate(mark.Timestamp, asOf) {
+			// The session's bar is not published yet, so the newest bar
+			// is an earlier session's. It is a price, but not the one
+			// the strategy would read for this session, so the cash
+			// derived from it would be wrong rather than imprecise.
+			r.logger.Warn("reconcile: no mark for the session",
+				"symbol", pos.Symbol,
+				"as_of", asOf.Format("2006-01-02"),
+				"last_bar", mark.Timestamp.Format("2006-01-02"),
+			)
+			return 0, false
+		}
+		marketValue += pos.Quantity * mark.Close
 	}
 	return nav - marketValue, true
+}
+
+// sameDate reports whether two times fall on the same calendar date.
+func sameDate(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
 }
 
 type nopLogger struct{}

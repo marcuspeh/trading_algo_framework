@@ -5,7 +5,10 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/marcuspeh/trading-framework/calendar/published"
+	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/execution"
 	"github.com/marcuspeh/trading-framework/order"
 	"github.com/marcuspeh/trading-framework/portfolio"
@@ -161,5 +164,91 @@ func TestReconciler_OverwritesMirrorWithBrokerTruth(t *testing.T) {
 	}
 	if got := mirror.Position("AAPL").Quantity; got != 10 {
 		t.Fatalf("AAPL=%f", got)
+	}
+}
+
+// fixedPrices answers with one fixed bar, so a test can say which
+// session's price the reconciler is handed.
+type fixedPrices struct {
+	bar order.Bar
+}
+
+func (p fixedPrices) Bars(context.Context, string, int, time.Time) ([]order.Bar, error) {
+	return []order.Bar{p.bar}, nil
+}
+
+// sessionAt returns a session whose clock reads the given time, so the
+// reconciler anchors on a session the test chose.
+func sessionAt(now time.Time) *clock.Session {
+	clk := clock.NewBacktest(now)
+	clk.Set(now)
+	return clock.NewSession(clk, published.New())
+}
+
+// onePositionBroker is a broker holding a single long position.
+func onePositionBroker(nav float64) *fakeBroker {
+	return &fakeBroker{
+		positions: []execution.PositionResponse{
+			{ConId: 1, Symbol: "AAPL", Quantity: 10, AverageCost: 100},
+		},
+		nav: nav,
+	}
+}
+
+// The session's own bar marks the position, so the cash is derived.
+func TestReconciler_DerivesCashFromTheSessionsOwnMark(t *testing.T) {
+	// 17:00 ET on a Wednesday: the session has closed, so the anchor is
+	// that Wednesday.
+	now := time.Date(2024, 1, 10, 17, 0, 0, 0, clock.NYSE)
+	b := onePositionBroker(5000)
+	mirror := portfolio.NewLive()
+	r := execution.NewReconciler(b, mirror, nil).WithPrices(
+		fixedPrices{bar: order.Bar{Symbol: "AAPL", Timestamp: time.Date(2024, 1, 10, 0, 0, 0, 0, clock.NYSE), Close: 100}},
+		sessionAt(now),
+	)
+
+	res, err := r.Reconcile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.HasCash {
+		t.Fatal("the cash was not derived from the session's own bar")
+	}
+	if res.Cash != 4000 {
+		t.Errorf("cash=%f want 4000 (5000 NAV less 10 x 100)", res.Cash)
+	}
+}
+
+// A mark from an earlier session leaves the cash unknown.
+//
+// When the service has not published the session's bar yet, the newest
+// bar it has is an earlier session's. Valuing the position at it would
+// make the derived cash quietly wrong, and a strategy sizing off that
+// cash would mis-size its orders - so the cash is reported unknown
+// instead.
+func TestReconciler_LeavesCashUnknownWhenTheMarkIsStale(t *testing.T) {
+	now := time.Date(2024, 1, 10, 17, 0, 0, 0, clock.NYSE)
+	b := onePositionBroker(5000)
+	mirror := portfolio.NewLive()
+	r := execution.NewReconciler(b, mirror, nil).WithPrices(
+		// The previous session's bar: a price, but not this session's.
+		fixedPrices{bar: order.Bar{Symbol: "AAPL", Timestamp: time.Date(2024, 1, 9, 0, 0, 0, 0, clock.NYSE), Close: 100}},
+		sessionAt(now),
+	)
+
+	res, err := r.Reconcile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HasCash {
+		t.Errorf("the cash was derived from a stale mark: %f", res.Cash)
+	}
+	if mirror.CashKnown() {
+		t.Error("the mirror reports a cash it cannot know")
+	}
+	// The positions still come from the broker: a stale mark affects
+	// the derived cash, not the broker's truth.
+	if got := mirror.Position("AAPL").Quantity; got != 10 {
+		t.Errorf("AAPL=%f want 10", got)
 	}
 }
