@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,4 +201,21 @@ func (c *countingMarket) BarsBatch(ctx context.Context, symbols []string, lookba
 		out[symbol] = bars
 	}
 	return out, nil
+}
+
+// A log file that cannot be opened fails the run: a caller that asked
+// for a log file gets the error, not a logger that discards everything.
+func TestApp_LogFileThatCannotBeOpenedFailsTheRun(t *testing.T) {
+	// A directory cannot be opened for writing.
+	a := app.NewApp(
+		app.WithLogFile(t.TempDir()),
+		app.WithCalendarProvider(published.New()),
+	)
+	err := a.Run()
+	if err == nil {
+		t.Fatal("expected an error for a log file that cannot be opened")
+	}
+	if !strings.Contains(err.Error(), "log file") {
+		t.Fatalf("run: %v", err)
+	}
 }

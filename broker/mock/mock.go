@@ -14,6 +14,7 @@ package mock
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -401,11 +402,38 @@ func (m *Mock) GetAccountNAV(_ context.Context) (*broker.AccountNAVResponse, err
 // The engine calls it once per session, after that session has closed.
 // An order is only evaluated against a session at or after the one it
 // was submitted for, and only once per session.
+//
+// The resting orders are evaluated in a fixed order, so a bar that
+// triggers more than one of them resolves the same way on every run.
 func (m *Mock) AdvanceSession(session time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for id, o := range m.orders {
+	// Only the orders resting when the session closed are evaluated
+	// against it: an entry that fills arms its protective legs, and
+	// those are first evaluated against the next session.
+	ids := make([]int, 0, len(m.orders))
+	for id := range m.orders {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := m.orders[ids[i]], m.orders[ids[j]]
+		if a.group != b.group {
+			return a.group < b.group
+		}
+		if ra, rb := evaluationRank(a.kind), evaluationRank(b.kind); ra != rb {
+			return ra < rb
+		}
+		return a.id < b.id
+	})
+
+	for _, id := range ids {
+		o, ok := m.orders[id]
+		if !ok {
+			// The order was cancelled by another one that filled
+			// earlier in this pass.
+			continue
+		}
 		if session.Before(o.evaluableFrom) {
 			continue
 		}
@@ -415,16 +443,16 @@ func (m *Mock) AdvanceSession(session time.Time) {
 		o.lastEvaluated = session
 
 		// A day order expires at the close of the session it was
-		// submitted for, whether or not the market has a bar for it.
-		// The expiry must not wait on the market data.
-		if o.order.TimeInForce() == "DAY" && !session.After(o.evaluableFrom) {
-			delete(m.orders, id)
-			m.finalStatus[id] = "Cancelled"
-			continue
-		}
+		// submitted for when the market did not trade through its
+		// limit. The expiry must not wait on the market data: a
+		// session without a bar expires it too.
+		expires := o.order.TimeInForce() == "DAY" && !session.After(o.evaluableFrom)
 
 		bar, ok := m.bar(o.order.Symbol, session)
 		if !ok {
+			if expires {
+				m.expire(id)
+			}
 			continue
 		}
 
@@ -439,7 +467,33 @@ func (m *Mock) AdvanceSession(session time.Time) {
 			m.armProtectiveLegs(o, session)
 			continue
 		}
+
+		if expires {
+			m.expire(id)
+		}
 	}
+}
+
+// expire removes an order that ran out of time.
+func (m *Mock) expire(id int) {
+	delete(m.orders, id)
+	m.finalStatus[id] = "Cancelled"
+}
+
+// evaluationRank orders the orders of a bracket: the entry first, then
+// the stop-loss, then the take-profit.
+//
+// A bar that reaches both the stop and the target is taken to have hit
+// the stop first. Which of the two came first is not knowable from a
+// daily bar, and assuming the target flatters the strategy.
+func evaluationRank(kind orderKind) int {
+	switch kind {
+	case kindStopLoss:
+		return 1
+	case kindTakeProfit:
+		return 2
+	}
+	return 0
 }
 
 // applyFill books a resting order's fill into the portfolio.
@@ -507,6 +561,7 @@ func (m *Mock) cancelGroup(group, keep int) {
 			continue
 		}
 		delete(m.orders, id)
+		m.finalStatus[id] = "Cancelled"
 	}
 }
 

@@ -2,6 +2,7 @@ package scheduler_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -170,5 +171,23 @@ func TestReal_SkipsNonTradingDays(t *testing.T) {
 	}
 	if len(jobs) != 1 || jobs[0].Name != "close_job" {
 		t.Fatalf("expected close_job, got %+v", jobs)
+	}
+}
+
+// A run that was cancelled says so, so a caller can tell it from a run
+// that ended on its own.
+func TestReal_CancelledRunReturnsTheContextError(t *testing.T) {
+	s := scheduler.NewReal(clock.NewReal(), nil)
+	if err := s.Register(job.Job{
+		Name: "x", Time: job.Time(9, 0),
+		Handler: func(job.Context, time.Time) ([]order.Order, error) { return nil, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Run(ctx, &stubContext{}, noopHandler); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v", err)
 	}
 }

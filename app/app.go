@@ -24,6 +24,13 @@ import (
 // resolve wires up the convenience stacks (backtest/live) and validates
 // required dependencies.
 func (a *App) resolve() error {
+	// An option that could not do what it was asked to is reported
+	// before anything else: the run would otherwise go ahead without
+	// the log file it was told to write.
+	if a.logFileErr != nil {
+		return a.logFileErr
+	}
+
 	switch {
 	case a.backtestCfg != nil:
 	case a.liveCfg != nil:
@@ -115,11 +122,12 @@ func (a *App) resolveBacktest() error {
 	a.session = clock.NewSession(a.btClock, a.calendar)
 
 	// The tear sheet collects the run's performance. A backtest is one
-	// run, so it is one file.
+	// run, so it is one file - and it is written when the run ends,
+	// not rendered again at the end of every simulated day.
 	a.tearsheet = tearsheet.NewWriter(a.tearsheetDir, func(time.Time) string {
 		return fmt.Sprintf("%sbacktest-%s_to-%s.html", a.filePrefix(),
 			cfg.Start.Format("2006-01-02"), cfg.End.Format("2006-01-02"))
-	}, a.logger)
+	}, a.logger).WriteAtEnd()
 	a.tearsheet.Meta(tearsheet.Meta{
 		Mode:     "backtest",
 		Start:    cfg.Start,

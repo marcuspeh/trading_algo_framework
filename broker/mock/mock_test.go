@@ -643,3 +643,94 @@ func (l *captureLogger) Info(msg string, fields ...any) {
 	}
 	l.lines = append(l.lines, b.String())
 }
+
+// A day order fills when the session it was submitted for trades
+// through its limit. It expires only when the market did not reach it.
+func TestMock_DayOrderFillsWhenTheSessionTradesThroughIt(t *testing.T) {
+	at := time.Date(2024, 1, 3, 9, 0, 0, 0, calendar.NYSE)
+	p := portfolio.NewBacktest(10_000)
+	m := mock.New(mock.Config{
+		Portfolio: p,
+		Bars: bars{
+			"2024-01-03": {Timestamp: day(2024, 1, 3), Open: 200, High: 210, Low: 195, Close: 205},
+		},
+		Session: session(t, at),
+	})
+
+	if _, err := m.PlaceLimitOrder(context.Background(), broker.LimitOrderRequest{
+		OrderRequest: broker.OrderRequest{
+			Contract:      broker.Contract{Symbol: "AAPL"},
+			Action:        "BUY",
+			TotalQuantity: 10,
+		},
+		LmtPrice: 200,
+		TIF:      "DAY",
+	}, "key-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Jan 3's session closes and its bar trades through the limit.
+	m.AdvanceSession(day(2024, 1, 3))
+	if got := p.Position("AAPL").Quantity; got != 10 {
+		t.Fatalf("quantity=%f want 10: the day order did not fill", got)
+	}
+	opens, err := m.GetOpenOrders(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opens) != 0 {
+		t.Fatalf("expected no resting orders, got %d", len(opens))
+	}
+}
+
+// A bar that reaches both the take-profit and the stop-loss of a
+// bracket always resolves to the stop-loss.
+//
+// Which of the two came first is not knowable from a daily bar, and the
+// choice has to be the same on every run: a backtest whose P&L depends
+// on Go's map order is not reproducible.
+func TestMock_BracketResolvesTheStopLossWhenBothLegsTrigger(t *testing.T) {
+	for run := 0; run < 50; run++ {
+		at := time.Date(2024, 1, 3, 9, 0, 0, 0, calendar.NYSE)
+		p := portfolio.NewBacktest(10_000)
+		m := mock.New(mock.Config{
+			Portfolio: p,
+			Bars: bars{
+				"2024-01-04": {Timestamp: day(2024, 1, 4), Open: 100, High: 102, Low: 90, Close: 100},
+				// High 130 reaches the target of 115; low 80 reaches
+				// the stop of 90.
+				"2024-01-05": {Timestamp: day(2024, 1, 5), Open: 100, High: 130, Low: 80, Close: 100},
+			},
+			Session: session(t, at),
+		})
+
+		if _, err := m.PlaceBracketOrder(context.Background(), broker.BracketOrderRequest{
+			OrderRequest: broker.OrderRequest{
+				Contract:      broker.Contract{Symbol: "AAPL"},
+				Action:        "BUY",
+				TotalQuantity: 10,
+			},
+			LmtPrice:  102,
+			TPPrice:   115,
+			SLPrice:   90,
+			ParentTIF: "GTC",
+		}, "key-1"); err != nil {
+			t.Fatal(err)
+		}
+
+		// The entry fills at the session's open of 100.
+		m.AdvanceSession(day(2024, 1, 4))
+		if got := p.Position("AAPL").Quantity; got != 10 {
+			t.Fatalf("run %d: quantity=%f want 10", run, got)
+		}
+
+		m.AdvanceSession(day(2024, 1, 5))
+		if got := p.Position("AAPL").Quantity; got != 0 {
+			t.Fatalf("run %d: quantity=%f want 0", run, got)
+		}
+		// The stop filled at 90. The target would have filled at 115.
+		if got, want := p.Cash(), float64(10_000-10*100+10*90); got != want {
+			t.Fatalf("run %d: cash=%f want %f (the stop-loss must win)", run, got, want)
+		}
+	}
+}

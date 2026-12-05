@@ -133,6 +133,11 @@ func (s *Real) HasJobs() bool {
 	return len(s.jobs) > 0
 }
 
+// Run fires the registered jobs at their slots until ctx is done.
+//
+// A run that stops because its context was cancelled returns the
+// context's error: the caller can tell a run that was stopped from one
+// that ended on its own.
 func (s *Real) Run(ctx context.Context, jc JobContext, h Handler) error {
 	if h == nil {
 		return errors.New("scheduler: nil handler")
@@ -146,7 +151,7 @@ func (s *Real) Run(ctx context.Context, jc JobContext, h Handler) error {
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil
+			return err
 		}
 
 		now := s.clock.Now()
@@ -154,7 +159,7 @@ func (s *Real) Run(ctx context.Context, jc JobContext, h Handler) error {
 		if !found {
 			select {
 			case <-ctx.Done():
-				return nil
+				return ctx.Err()
 			case <-time.After(time.Second):
 			}
 			continue
@@ -166,13 +171,13 @@ func (s *Real) Run(ctx context.Context, jc JobContext, h Handler) error {
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return nil
+				return ctx.Err()
 			case <-timer.C:
 			}
 		}
 
 		if err := ctx.Err(); err != nil {
-			return nil
+			return err
 		}
 
 		// Every job registered at this slot fires. A job that fails is
@@ -180,7 +185,7 @@ func (s *Real) Run(ctx context.Context, jc JobContext, h Handler) error {
 		// end a trading run.
 		for _, j := range jobs {
 			if err := ctx.Err(); err != nil {
-				return nil
+				return err
 			}
 			if err := s.fire(ctx, jc, h, j, next); err != nil {
 				s.log.Error("job failed", "name", j.Name, "err", err.Error())

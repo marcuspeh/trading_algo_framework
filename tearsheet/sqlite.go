@@ -104,23 +104,45 @@ CREATE TABLE IF NOT EXISTS fills (
 	return nil
 }
 
+// Compile-time proof that the store can record a run's new events
+// without rewriting the ones already stored.
+var _ Appender = (*SQLiteStore)(nil)
+
 // Save records the run's events, replacing what was stored under the
 // key before.
 func (s *SQLiteStore) Save(ctx context.Context, key string, run Run, evts Events) error {
+	return s.write(ctx, key, run, evts, 0, 0)
+}
+
+// Append records the run's events, given that the first fromEquity
+// equity points and the first fromFills fills are already stored under
+// the key.
+//
+// Only the events from those positions on are written, so a run that
+// is saved after every sample costs what the new samples cost rather
+// than what the whole run costs.
+func (s *SQLiteStore) Append(ctx context.Context, key string, run Run, evts Events, fromEquity, fromFills int) error {
+	return s.write(ctx, key, run, evts, fromEquity, fromFills)
+}
+
+// write replaces what is stored under the key from the given positions
+// on, and inserts the run's events from those positions on.
+func (s *SQLiteStore) write(ctx context.Context, key string, run Run, evts Events, fromEquity, fromFills int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("tearsheet: save: %w", err)
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM equity WHERE run_key = ?`, key); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM equity WHERE run_key = ? AND seq >= ?`, key, fromEquity); err != nil {
 		return fmt.Errorf("tearsheet: save: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM fills WHERE run_key = ?`, key); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM fills WHERE run_key = ? AND seq >= ?`, key, fromFills); err != nil {
 		return fmt.Errorf("tearsheet: save: %w", err)
 	}
 
-	for i, p := range evts.Equity {
+	for i := fromEquity; i < len(evts.Equity); i++ {
+		p := evts.Equity[i]
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO equity (run_key, seq, at, value, open_lots) VALUES (?, ?, ?, ?, ?)`,
 			key, i, p.Time.UTC().Format(time.RFC3339Nano), p.Value, p.Open)
@@ -128,7 +150,8 @@ func (s *SQLiteStore) Save(ctx context.Context, key string, run Run, evts Events
 			return fmt.Errorf("tearsheet: save equity: %w", err)
 		}
 	}
-	for i, f := range evts.Fills {
+	for i := fromFills; i < len(evts.Fills); i++ {
+		f := evts.Fills[i]
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO fills (run_key, seq, at, symbol, side, quantity, price, commission) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			key, i, f.Time.UTC().Format(time.RFC3339Nano), f.Symbol, f.Side.String(), f.Quantity, f.Price, f.Commission)

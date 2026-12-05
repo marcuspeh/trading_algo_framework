@@ -92,6 +92,10 @@ type App struct {
 	// process that recorded it.
 	tearsheetStore tearsheet.Store
 
+	// logFileErr is why the log file could not be opened. Run returns
+	// it: an Option cannot.
+	logFileErr error
+
 	jobs   []job.Job
 	warmup []warmupEntry
 }
@@ -220,11 +224,15 @@ func WithTearsheetStore(store tearsheet.Store) Option {
 }
 
 // WithLogFile creates a TXT-file logger.
+//
+// A path that cannot be opened fails the run rather than quietly
+// replacing the logger with one that discards everything: a caller that
+// asked for a log file gets the error instead of no logs.
 func WithLogFile(path string) Option {
 	return func(a *App) {
 		l, err := logging.NewFileLogger(path)
 		if err != nil {
-			a.logger = logging.Nop()
+			a.logFileErr = fmt.Errorf("app: log file: %w", err)
 			return
 		}
 		a.logger = l
@@ -335,6 +343,10 @@ func (a *App) Run() error {
 // A live run blocks until its context is done, so a caller that wants
 // to stop a trading session - or a test that wants to drive one - needs
 // a context it can cancel.
+//
+// A run that was cancelled returns the context's error. Its tear sheet
+// holds the part of the run that happened, and the caller can tell it
+// from a run that finished.
 //
 // A calendar provider that cannot answer is fatal: the run fails with
 // the provider's error rather than trading on an unconfirmed schedule.

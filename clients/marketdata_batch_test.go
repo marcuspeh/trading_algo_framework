@@ -3,8 +3,10 @@ package clients_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -158,5 +160,115 @@ func TestMarket_BarsBatchKeepsTheSymbolOnEachBar(t *testing.T) {
 				t.Errorf("bar of %s is stamped %s", symbol, b.Symbol)
 			}
 		}
+	}
+}
+
+// captureLogger keeps the lines the adapter logged.
+type captureLogger struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (c *captureLogger) Info(msg string, fields ...any)  { c.add(msg, fields) }
+func (c *captureLogger) Warn(msg string, fields ...any)  { c.add(msg, fields) }
+func (c *captureLogger) Error(msg string, fields ...any) { c.add(msg, fields) }
+
+func (c *captureLogger) add(msg string, fields []any) {
+	line := msg
+	for i := 0; i+1 < len(fields); i += 2 {
+		line += fmt.Sprintf(" %v=%v", fields[i], fields[i+1])
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lines = append(c.lines, line)
+}
+
+func (c *captureLogger) all() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, len(c.lines))
+	copy(out, c.lines)
+	return out
+}
+
+// A symbol the service reported an error for is left out of the map,
+// and the adapter says so: a caller cannot tell a symbol with no
+// history from one the service could not answer for.
+func TestMarket_BarsBatchLogsASymbolTheServiceCouldNotServe(t *testing.T) {
+	dates := sessions(2024, time.January, 10)
+	svc := &batchService{dates: dates, failing: map[string]bool{"MSFT": true}}
+	srv := httptest.NewServer(svc.handler())
+	defer srv.Close()
+
+	log := &captureLogger{}
+	m := clients.NewMarket(marketdata.NewClient(srv.URL), published.New()).WithLogger(log)
+
+	if _, err := m.BarsBatch(context.Background(), []string{"AAPL", "MSFT"}, 3, dates[9]); err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+	for _, line := range log.all() {
+		if strings.Contains(line, "MSFT") && strings.Contains(line, "502") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the symbol the service could not serve was not logged: %v", log.all())
+	}
+}
+
+// A horizon asks for a symbol's whole history in one request, and a
+// series the service answered only part of is asked for again: the
+// sessions it did not return are still outstanding.
+//
+// The cache records what the service actually returned, not what was
+// asked for, and the horizon must not short-circuit that.
+func TestMarket_HorizonAsksForAMissingSessionAgain(t *testing.T) {
+	dates := sessions(2024, time.January, 10)
+	svc := &batchService{dates: dates}
+	srv := httptest.NewServer(svc.handler())
+	defer srv.Close()
+
+	// The backtest runs to the end of January; the service holds bars
+	// only through the last of the dates.
+	m := clients.NewMarket(marketdata.NewClient(srv.URL), published.New()).
+		WithHorizon(time.Date(2024, 1, 31, 0, 0, 0, 0, time.UTC))
+
+	if _, err := m.BarsBatch(context.Background(), []string{"AAPL"}, 1, dates[9]); err != nil {
+		t.Fatal(err)
+	}
+	before := len(svc.requested())
+
+	if _, err := m.BarsBatch(context.Background(), []string{"AAPL"}, 1, dates[9]); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(svc.requested()); got <= before {
+		t.Errorf("the sessions the service did not return were not asked for again: %d requests, want more than %d",
+			got, before)
+	}
+}
+
+// A horizon still makes one request per symbol: a series the service
+// answered in full is served from the cache after that.
+func TestMarket_HorizonServesAWholeSeriesFromTheCache(t *testing.T) {
+	dates := sessions(2024, time.January, 10)
+	svc := &batchService{dates: dates}
+	srv := httptest.NewServer(svc.handler())
+	defer srv.Close()
+
+	m := clients.NewMarket(marketdata.NewClient(srv.URL), published.New()).WithHorizon(dates[9])
+
+	for i := 0; i < 2; i++ {
+		got, err := m.BarsBatch(context.Background(), []string{"AAPL"}, 3, dates[9])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got["AAPL"]) != 3 {
+			t.Fatalf("call %d: got %d bars, want 3", i+1, len(got["AAPL"]))
+		}
+	}
+	if batches := svc.requested(); len(batches) != 1 {
+		t.Fatalf("the service was asked %d times, want 1", len(batches))
 	}
 }

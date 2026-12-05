@@ -117,6 +117,10 @@ func (c *ctx) Mode() job.Mode {
 // over fewer bars than asked for. The error is for a request the
 // framework could not make at all: an empty list of symbols, a
 // lookback that is not positive, or a blank symbol.
+//
+// The returned bars are shared with the market client and the Context's
+// own cache, not copied for the caller: a strategy must read them and
+// not write to them.
 func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, error) {
 	if len(symbols) == 0 {
 		return nil, errInvalid("symbols are required")

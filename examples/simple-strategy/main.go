@@ -2,7 +2,7 @@
 // the trading-framework package.
 //
 // It registers two Jobs (refresh-universe at 09:00, rebalance at 16:00)
-// and runs a backtest over October 2026.
+// and runs a backtest from 1 January 2018 to 30 November 2026.
 //
 // Everything the strategy reads comes from the market-data-service: the
 // SPY's constituents, the daily bars and the exchange calendar. The
@@ -46,6 +46,7 @@ import (
 	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/config"
 	"github.com/marcuspeh/trading-framework/job"
+	"github.com/marcuspeh/trading-framework/logging"
 	"github.com/marcuspeh/trading-framework/order"
 	"github.com/marcuspeh/trading-framework/tearsheet"
 )
@@ -370,14 +371,15 @@ func marketDataURL() string {
 	return os.Getenv("MARKET_DATA_URL")
 }
 
-// backtestWindow is the window the example runs over: January 2025.
+// backtestWindow is the window the example runs over: 1 January 2018
+// to 30 November 2026.
 //
 // The strategy needs 200 sessions of history before it can read a
 // crossover, so the window is where the service's history is, not
 // where the strategy's is. Change the dates to move it.
 func backtestWindow() (start, end time.Time) {
-	start = time.Date(2025, 1, 1, 0, 0, 0, 0, clock.NYSE)
-	end = time.Date(2025, 2, 1, 0, 0, 0, 0, clock.NYSE)
+	start = time.Date(2018, 1, 1, 0, 0, 0, 0, clock.NYSE)
+	end = time.Date(2026, 11, 30, 0, 0, 0, 0, clock.NYSE)
 	return start, end
 }
 
@@ -390,8 +392,9 @@ func main() {
 
 	// The market adapter serves the strategy and the fill model from
 	// the same cached series, so the two can never see different
-	// prices.
-	market := clients.NewMarket(md, cal)
+	// prices. Its logger says when the service could not serve a
+	// symbol.
+	market := clients.NewMarket(md, cal).WithLogger(logging.NewTextLogger(os.Stdout))
 	universe := clients.NewConstituents(md)
 
 	cfg := config.NewMap(map[string]string{

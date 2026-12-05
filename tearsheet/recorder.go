@@ -92,9 +92,11 @@ func (r *Recorder) Events() Events {
 
 // Restore puts a run's events back into the recorder.
 //
-// The equity samples are taken as they are. The fills are replayed, so
-// the closed trades and the open lots they leave behind are matched
-// the same way they were when they were first recorded.
+// The equity samples are taken as they are. The fills are kept and
+// replayed, so the closed trades and the open lots they leave behind
+// are matched the same way they were when they were first recorded -
+// and so Events carries the whole run and not only the part recorded
+// since the recorder was made.
 //
 // It is what a live service does after it restarts: it loads its
 // history back and carries on where it left off.
@@ -103,6 +105,7 @@ func (r *Recorder) Restore(evts Events) {
 	defer r.mu.Unlock()
 
 	r.points = append(r.points, evts.Equity...)
+	r.fills = append(r.fills, evts.Fills...)
 	for _, f := range evts.Fills {
 		r.match(f)
 	}

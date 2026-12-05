@@ -16,6 +16,7 @@ import (
 	"github.com/marcuspeh/trading-framework/execution"
 	"github.com/marcuspeh/trading-framework/job"
 	"github.com/marcuspeh/trading-framework/market"
+	"github.com/marcuspeh/trading-framework/order"
 	"github.com/marcuspeh/trading-framework/pipeline"
 	"github.com/marcuspeh/trading-framework/portfolio"
 	"github.com/marcuspeh/trading-framework/risk"
@@ -178,7 +179,10 @@ func (e *Engine) Run(parent context.Context, jc job.Context) error {
 
 	for cur := e.start; !cur.After(e.end); cur = cur.AddDate(0, 0, 1) {
 		if err := parent.Err(); err != nil {
-			return nil
+			// A cancelled run is not a finished one: the caller is
+			// told, so a partial equity curve is never read as the
+			// whole run's.
+			return err
 		}
 
 		// The exchange is closed on weekends and holidays: no job
@@ -198,7 +202,7 @@ func (e *Engine) Run(parent context.Context, jc job.Context) error {
 			anchor := e.anchor(at)
 			e.advanceSessions(anchor)
 
-			e.markToMarket(anchor)
+			e.markToMarket(parent, anchor)
 			if err := e.scheduler.FireAt(parent, jc, e.handler, at); err != nil {
 				return err
 			}
@@ -296,7 +300,13 @@ func (e *Engine) nextSession(after time.Time) time.Time {
 	return candidate
 }
 
-func (e *Engine) markToMarket(date time.Time) {
+// markToMarket values every open position at the session's close.
+//
+// The bars are fetched in one batch. A batch that fails is retried one
+// symbol at a time, so that a single symbol the market could not serve
+// does not leave every other position at yesterday's mark: a stale mark
+// silently understates the portfolio value for the rest of the day.
+func (e *Engine) markToMarket(ctx context.Context, date time.Time) {
 	positions := e.portfolio.Positions()
 	if len(positions) == 0 {
 		return
@@ -307,13 +317,13 @@ func (e *Engine) markToMarket(date time.Time) {
 		symbols = append(symbols, pos.Symbol)
 	}
 
-	bars, err := e.market.BarsBatch(context.Background(), symbols, 1, date)
+	bars, err := e.market.BarsBatch(ctx, symbols, 1, date)
 	if err != nil {
-		e.logger.Warn("mark-to-market failed",
+		e.logger.Warn("mark-to-market batch failed",
 			"date", date.Format("2006-01-02"),
 			"err", err.Error(),
 		)
-		return
+		bars = e.barsOneByOne(ctx, symbols, date)
 	}
 
 	for _, pos := range positions {
@@ -328,6 +338,26 @@ func (e *Engine) markToMarket(date time.Time) {
 		e.portfolio.MarkPrice(pos.Symbol, series[len(series)-1].Close)
 		e.observeMark(pos.Symbol, series[len(series)-1].Close)
 	}
+}
+
+// barsOneByOne fetches the latest bar of each symbol in its own
+// request. A symbol that fails is warned about and left out, so the
+// others are still marked.
+func (e *Engine) barsOneByOne(ctx context.Context, symbols []string, date time.Time) map[string][]order.Bar {
+	out := make(map[string][]order.Bar, len(symbols))
+	for _, symbol := range symbols {
+		bars, err := e.market.Bars(ctx, symbol, 1, date)
+		if err != nil {
+			e.logger.Warn("mark-to-market failed",
+				"symbol", symbol,
+				"date", date.Format("2006-01-02"),
+				"err", err.Error(),
+			)
+			continue
+		}
+		out[symbol] = bars
+	}
+	return out
 }
 
 // observeMark reports the price a position is marked at.

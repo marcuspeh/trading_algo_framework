@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,9 +82,10 @@ func TestApp_LiveWritesATearsheet(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The run is stopped by its deadline, and says so.
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	if err := a.RunContext(ctx); err != nil {
+	if err := a.RunContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("run: %v", err)
 	}
 

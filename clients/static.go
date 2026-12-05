@@ -46,6 +46,9 @@ func nyseBarTime(t time.Time) time.Time {
 //
 // Bars are matched on calendar date, so a bar stamped at any time of
 // day counts as belonging to that date.
+//
+// The returned bars are the store's own, not a copy of them: a caller
+// must not write to them.
 func (s *StaticBars) Bars(_ context.Context, symbol string, lookback int, asOf time.Time) ([]order.Bar, error) {
 	if lookback <= 0 {
 		return nil, fmt.Errorf("static-bars: lookback must be > 0")

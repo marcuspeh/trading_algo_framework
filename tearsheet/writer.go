@@ -36,12 +36,26 @@ type Writer struct {
 	meta Meta
 	day  time.Time
 
+	// endOnly holds the run's tear sheet back until Flush.
+	endOnly bool
+
 	// store keeps the run's events, and key says which run of which
 	// strategy they belong to. Both are empty when the run is not
 	// persisted.
 	store Store
 	key   string
 	run   Run
+
+	// savedEquity and savedFills are how many of the recorder's events
+	// the store is known to hold. The recorder's history only grows, so
+	// they are the part of it a save does not have to write again.
+	savedEquity int
+	savedFills  int
+
+	// saveMu serialises saves: the events are read and written under
+	// it, so two concurrent saves cannot leave the store holding the
+	// older of the two snapshots.
+	saveMu sync.Mutex
 }
 
 // NewWriter returns a Writer that writes into dir.
@@ -76,6 +90,20 @@ func (w *Writer) WithStore(store Store, key string, run Run) *Writer {
 	return w
 }
 
+// WriteAtEnd holds the run's tear sheet back until Flush, rather than
+// writing one out whenever the day rolls over.
+//
+// A backtest is one run and one file: its file name does not change
+// from day to day, so a write at every rollover only renders the same
+// file again and again. A live run keeps the daily write, so a session
+// that is still running has a tear sheet on disk.
+func (w *Writer) WriteAtEnd() *Writer {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.endOnly = true
+	return w
+}
+
 // Load reads the run's history back from the store.
 //
 // It is what a live service does after it restarts: the events it
@@ -103,6 +131,9 @@ func (w *Writer) Load(ctx context.Context) error {
 
 	w.mu.Lock()
 	w.rec.Restore(evts)
+	// The events just loaded came out of the store, so it already
+	// holds them.
+	w.savedEquity, w.savedFills = len(evts.Equity), len(evts.Fills)
 	// The run that was loaded is the run being continued.
 	if !run.Start.IsZero() {
 		w.run.Start = run.Start
@@ -119,9 +150,15 @@ func (w *Writer) Load(ctx context.Context) error {
 
 // save records the run's events in the store.
 //
+// A store that can append is given only the events it does not hold
+// yet; any other store is given the whole run.
+//
 // A store that cannot be written is worth a warning, not a failed
 // run: the trading is what matters, and it already happened.
 func (w *Writer) save(ctx context.Context) {
+	w.saveMu.Lock()
+	defer w.saveMu.Unlock()
+
 	w.mu.Lock()
 	store, key, run := w.store, w.key, w.run
 	if store == nil {
@@ -129,11 +166,23 @@ func (w *Writer) save(ctx context.Context) {
 		return
 	}
 	evts := w.rec.Events()
+	savedEquity, savedFills := w.savedEquity, w.savedFills
 	w.mu.Unlock()
 
-	if err := store.Save(ctx, key, run, evts); err != nil {
-		w.log.Warn("tearsheet history not saved", "key", key, "err", err.Error())
+	var err error
+	if appender, ok := store.(Appender); ok {
+		err = appender.Append(ctx, key, run, evts, savedEquity, savedFills)
+	} else {
+		err = store.Save(ctx, key, run, evts)
 	}
+	if err != nil {
+		w.log.Warn("tearsheet history not saved", "key", key, "err", err.Error())
+		return
+	}
+
+	w.mu.Lock()
+	w.savedEquity, w.savedFills = len(evts.Equity), len(evts.Fills)
+	w.mu.Unlock()
 }
 
 // Meta sets the metadata every tear sheet of the run carries.
@@ -150,11 +199,12 @@ func (w *Writer) Meta(meta Meta) {
 //
 // When the day rolls over, the day that ended is written out before
 // the new day's first sample joins the series: a tear sheet for a day
-// holds that day, and not the one that followed it.
+// holds that day, and not the one that followed it. A writer told to
+// write at the end holds every day back until Flush.
 func (w *Writer) OnEquity(at time.Time, value float64) {
 	w.mu.Lock()
 
-	if !w.day.IsZero() && !sameDay(w.day, at) {
+	if !w.endOnly && !w.day.IsZero() && !sameDay(w.day, at) {
 		if err := w.write(w.day); err != nil {
 			w.log.Warn("tearsheet not written", "err", err.Error())
 		}

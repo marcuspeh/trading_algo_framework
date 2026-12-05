@@ -65,3 +65,22 @@ type Store interface {
 	// Runs lists the runs of a strategy, newest first.
 	Runs(ctx context.Context, strategy string) ([]Run, error)
 }
+
+// Appender is a Store that can record the events a run has added since
+// its last save without rewriting the ones already stored.
+//
+// A run's events only grow, so a store that implements Appender lets
+// the writer save the new events alone: the cost of a save follows the
+// number of new events rather than the length of the run. A store that
+// does not implement it is saved through Save, which rewrites the whole
+// run every time.
+type Appender interface {
+	Store
+
+	// Append records evts under the key, given that the first
+	// fromEquity equity points and the first fromFills fills are
+	// already stored there. Whatever is stored at or after those
+	// positions is replaced, so appending a run that is shorter than
+	// what is stored leaves the shorter run - as Save would.
+	Append(ctx context.Context, key string, run Run, evts Events, fromEquity, fromFills int) error
+}

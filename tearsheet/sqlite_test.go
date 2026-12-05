@@ -137,3 +137,72 @@ func newStore(t *testing.T) *tearsheet.SQLiteStore {
 	t.Cleanup(func() { store.Close() })
 	return store
 }
+
+// Appending records the events the store does not hold yet and leaves
+// the run whole.
+func TestSQLiteStore_Append(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	run := tearsheet.Run{Strategy: "momentum", Mode: "live"}
+	key := "momentum/live"
+	day := time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC)
+
+	first := tearsheet.Events{
+		Equity: []tearsheet.Point{{Time: day, Value: 10_000}},
+		Fills:  []order.Fill{{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Price: 100, Time: day}},
+	}
+	if err := store.Save(ctx, key, run, first); err != nil {
+		t.Fatal(err)
+	}
+
+	second := tearsheet.Events{
+		Equity: append(first.Equity, tearsheet.Point{Time: day.AddDate(0, 0, 1), Value: 10_250}),
+		Fills:  append(first.Fills, order.Fill{Symbol: "AAPL", Side: order.Sell, Quantity: 10, Price: 110, Time: day.AddDate(0, 0, 1)}),
+	}
+	if err := store.Append(ctx, key, run, second, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	_, got, err := store.Load(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Equity) != 2 || len(got.Fills) != 2 {
+		t.Fatalf("equity=%d fills=%d want 2 and 2", len(got.Equity), len(got.Fills))
+	}
+	if got.Equity[1].Value != 10_250 || got.Fills[1].Side != order.Sell {
+		t.Fatalf("the appended events are not what was stored: %+v %+v", got.Equity[1], got.Fills[1])
+	}
+}
+
+// Appending a run that is shorter than what is stored leaves the
+// shorter run, exactly as saving it would.
+func TestSQLiteStore_AppendReplacesFromTheGivenPositions(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	run := tearsheet.Run{Strategy: "momentum", Mode: "live"}
+	key := "momentum/live"
+	day := time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC)
+
+	long := tearsheet.Events{Equity: []tearsheet.Point{
+		{Time: day, Value: 10_000},
+		{Time: day.AddDate(0, 0, 1), Value: 10_100},
+		{Time: day.AddDate(0, 0, 2), Value: 10_200},
+	}}
+	if err := store.Save(ctx, key, run, long); err != nil {
+		t.Fatal(err)
+	}
+
+	short := tearsheet.Events{Equity: long.Equity[:2]}
+	if err := store.Append(ctx, key, run, short, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	_, got, err := store.Load(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Equity) != 2 {
+		t.Fatalf("equity points=%d want 2", len(got.Equity))
+	}
+}

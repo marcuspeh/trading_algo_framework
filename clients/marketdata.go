@@ -12,6 +12,7 @@ import (
 	"github.com/marcuspeh/trading-framework/calendar"
 	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/job"
+	"github.com/marcuspeh/trading-framework/logging"
 	"github.com/marcuspeh/trading-framework/market"
 	"github.com/marcuspeh/trading-framework/order"
 )
@@ -52,11 +53,11 @@ type Market struct {
 	calendar calendar.Provider
 	timeout  time.Duration
 	horizon  time.Time
+	log      job.Logger
 
 	mu       sync.Mutex
 	cache    map[string][]order.Bar
 	coverage map[string]*coverage
-	prefetch map[string]bool
 }
 
 // Compile-time proof that the adapter can also supply prices to a
@@ -74,10 +75,21 @@ func NewMarket(c MarketSource, cal calendar.Provider) *Market {
 		client:   c,
 		calendar: cal,
 		timeout:  DefaultMarketTimeout,
+		log:      logging.Nop(),
 		cache:    map[string][]order.Bar{},
 		coverage: map[string]*coverage{},
-		prefetch: map[string]bool{},
 	}
+}
+
+// WithLogger sets the logger the adapter reports to.
+//
+// It is what the adapter says through when the service could not serve
+// a symbol of a batch. The default discards the line.
+func (m *Market) WithLogger(l job.Logger) *Market {
+	if l != nil {
+		m.log = l
+	}
+	return m
 }
 
 // WithHorizon sets the last date the adapter needs bars for.
@@ -106,6 +118,9 @@ func (m *Market) WithTimeout(d time.Duration) *Market {
 // the NYSE calendar: `to` is the trading day of asOf, and `from` is the
 // trading day `lookback` sessions earlier. The result is then trimmed to
 // the most recent `lookback` bars.
+//
+// The returned bars are the adapter's own cached series, not a copy of
+// it: a caller must not write to them.
 func (m *Market) Bars(ctx context.Context, symbol string, lookback int, asOf time.Time) ([]order.Bar, error) {
 	if m.client == nil {
 		return nil, fmt.Errorf("market adapter: nil market-data client")
@@ -142,7 +157,11 @@ func (m *Market) Bars(ctx context.Context, symbol string, lookback int, asOf tim
 // request rather than one request each.
 //
 // A symbol the service could not serve is left out of the map, as is
-// one with less history than was asked for.
+// one with less history than was asked for. A symbol the service
+// reported an error for is logged.
+//
+// The returned bars are the adapter's own cached series, not a copy of
+// it: a caller must not write to them.
 func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, asOf time.Time) (map[string][]order.Bar, error) {
 	if m.client == nil {
 		return nil, fmt.Errorf("market adapter: nil market-data client")
@@ -166,7 +185,9 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 
 	// With a horizon, a symbol is fetched for the whole backtest in one
 	// request the first time it is asked for, and served from the cache
-	// after that.
+	// after that. A series the service answered only part of is asked
+	// for again, exactly as it is without a horizon: the cache records
+	// what the service actually returned, not what was asked for.
 	fetchTo := to
 	if m.horizon.After(fetchTo) {
 		fetchTo = m.horizon
@@ -178,10 +199,6 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 	groups := map[barWindow][]string{}
 	var covered []string
 	for _, symbol := range symbols {
-		if m.horizon.After(to) && m.alreadyPrefetched(symbol) {
-			covered = append(covered, symbol)
-			continue
-		}
 		needFrom, needTo := m.neededWindow(symbol, from, fetchTo)
 		if needFrom.After(needTo) {
 			covered = append(covered, symbol)
@@ -199,15 +216,22 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 		if err != nil {
 			return nil, err
 		}
+		// A symbol the service failed to serve is left out of the map,
+		// and it is worth saying so: a caller cannot tell a symbol with
+		// no history from one the service could not answer for.
+		for _, e := range resp.Errors {
+			m.log.Warn("market data service could not serve a symbol",
+				"symbol", e.Ticker,
+				"status", e.StatusCode,
+				"detail", e.Detail,
+			)
+		}
 		for _, r := range resp.Results {
 			symbol := requestedSymbol(group, r.Ticker)
 			if symbol == "" {
 				continue
 			}
 			bars := m.store(symbol, toBars(symbol, r.Bars), w.from)
-			if m.horizon.After(to) {
-				m.markPrefetched(symbol)
-			}
 			trimmed := trimBars(bars, lookback, to)
 			if len(trimmed) == 0 {
 				continue
@@ -229,22 +253,6 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 	}
 
 	return out, nil
-}
-
-// alreadyPrefetched reports whether a symbol's whole history has
-// already been fetched for the horizon.
-func (m *Market) alreadyPrefetched(symbol string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.prefetch[symbol]
-}
-
-// markPrefetched records that a symbol's whole history has been
-// fetched for the horizon.
-func (m *Market) markPrefetched(symbol string) {
-	m.mu.Lock()
-	m.prefetch[symbol] = true
-	m.mu.Unlock()
 }
 
 // barWindow is the range of dates a request covers.
@@ -416,6 +424,9 @@ func toBars(symbol string, bars []marketdata.Bar) []order.Bar {
 }
 
 // trimBars returns the most recent `lookback` bars at or before `to`.
+//
+// The result is a window onto bars, not a copy of them: a caller must
+// not write to the bars it is given.
 func trimBars(bars []order.Bar, lookback int, to time.Time) []order.Bar {
 	end := len(bars)
 	for end > 0 && bars[end-1].Timestamp.After(to) {

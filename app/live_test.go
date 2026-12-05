@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -117,11 +118,12 @@ func TestApp_LiveCashIsDerived(t *testing.T) {
 	}
 
 	// A cancelled context stops the live loop as soon as it starts,
-	// but the startup reconciliation has already run by then.
+	// but the startup reconciliation has already run by then. The run
+	// reports that it was cancelled rather than that it finished.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := a.RunContext(ctx); err != nil {
-		t.Fatal(err)
+	if err := a.RunContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v", err)
 	}
 
 	mirror := a.portfolio.(*portfolio.Live)
@@ -160,8 +162,8 @@ func TestApp_LiveListensForFills(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := a.RunContext(ctx); err != nil {
-		t.Fatal(err)
+	if err := a.RunContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v", err)
 	}
 
 	found := false
