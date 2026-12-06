@@ -345,3 +345,42 @@ func TestMarket_HorizonPrefetchDoesNotReachPastTheSession(t *testing.T) {
 		}
 	}
 }
+
+// A symbol the adapter has never seen is fetched on the spot.
+//
+// The prefetch covers the names a backtest already knows about. A name
+// that joins the universe later has no cache entry, so it is asked for
+// - and only it is: the names the cache covers are not asked for again.
+func TestMarket_ASymbolTheAdapterHasNeverSeenIsFetched(t *testing.T) {
+	dates := tradingDays(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), 300)
+	svc := &batchService{dates: dates}
+	srv := httptest.NewServer(svc.handler())
+	defer srv.Close()
+
+	m := clients.NewMarket(marketdata.NewClient(srv.URL), published.New()).
+		WithHorizon(dates[len(dates)-1])
+
+	// The first session warms the cache for AAPL.
+	if _, err := m.BarsBatch(context.Background(), []string{"AAPL"}, 200, dates[200]); err != nil {
+		t.Fatal(err)
+	}
+	before := len(svc.requested())
+
+	// A new name joins the universe.
+	got, err := m.BarsBatch(context.Background(), []string{"AAPL", "TSLA"}, 200, dates[200])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got["TSLA"]) != 200 {
+		t.Fatalf("TSLA: got %d bars, want 200", len(got["TSLA"]))
+	}
+
+	batches := svc.requested()
+	if len(batches) <= before {
+		t.Fatal("the new symbol was not fetched")
+	}
+	last := batches[len(batches)-1]
+	if len(last) != 1 || last[0] != "TSLA" {
+		t.Errorf("the last request asked for %v, want only TSLA", last)
+	}
+}
