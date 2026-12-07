@@ -76,6 +76,13 @@ service has to be running:
 go run ./examples/simple-strategy
 ```
 
+A second example lives in [`examples/etf-strategy`](examples/etf-strategy). It trades QQQ itself for
+the whole backtest, using `clients.NewFixedUniverse` to serve the same symbol on every session:
+
+```sh
+go run ./examples/etf-strategy
+```
+
 ## Concepts
 
 ### Job
@@ -562,7 +569,7 @@ trading-framework/
 ├── clock/       # BacktestClock, RealClock, Session
 ├── config/      # file-backed job.Config
 ├── context/     # Context implementation
-├── examples/    # simple-strategy
+├── examples/    # simple-strategy, etf-strategy
 ├── execution/   # Executor + order translation + reconciler
 ├── fills/       # live fill webhook receiver
 ├── job/         # Job, Slot, Handler, Context

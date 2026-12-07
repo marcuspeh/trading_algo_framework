@@ -168,3 +168,32 @@ func (s *StaticConstituents) Constituents(_ context.Context, etfSym string, asOf
 	copy(out, byDate[bestDate])
 	return out, nil
 }
+
+// FixedUniverse is a universe.Client that serves the same symbols for
+// every ETF and every date.
+//
+// It is for a strategy that trades the index ETFs themselves rather
+// than the constituents of one: the symbols are fixed for the whole
+// backtest, so there is no universe to refresh.
+type FixedUniverse struct {
+	symbols []string
+}
+
+func NewFixedUniverse(symbols []string) *FixedUniverse {
+	cp := make([]string, len(symbols))
+	copy(cp, symbols)
+	return &FixedUniverse{symbols: cp}
+}
+
+// Constituents returns the fixed list of symbols.
+//
+// The ETF and the date are ignored: the list is the same for every
+// session.
+func (f *FixedUniverse) Constituents(_ context.Context, _ string, _ time.Time) ([]string, error) {
+	if len(f.symbols) == 0 {
+		return nil, job.ErrNotFound
+	}
+	out := make([]string, len(f.symbols))
+	copy(out, f.symbols)
+	return out, nil
+}
