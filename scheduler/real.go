@@ -108,8 +108,9 @@ func (s *Real) SetTradingDay(fn func(time.Time) bool) {
 // SetBeforeJob sets the hook that runs before each job's handler.
 //
 // It is how the live engine refreshes the portfolio from the broker
-// before a job reads it. An error is logged and the job still runs:
-// a stale portfolio is better than no job at all.
+// before a job reads it. A job whose hook fails does not run: the
+// hook is what makes the state the job reads current, so a failed
+// hook means the job would act on a stale portfolio.
 func (s *Real) SetBeforeJob(fn BeforeJob) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -206,6 +207,7 @@ func (s *Real) fire(ctx context.Context, jc JobContext, h Handler, j job.Job, at
 	if before != nil {
 		if err := before(ctx, jc, j, date); err != nil {
 			s.log.Error("before-job hook failed", "name", j.Name, "err", err.Error())
+			return fmt.Errorf("before-job hook for job %q: %w", j.Name, err)
 		}
 	}
 
