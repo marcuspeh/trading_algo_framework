@@ -6,6 +6,7 @@ package risk
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/marcuspeh/trading-framework/job"
@@ -71,9 +72,14 @@ func NewBasic() *Basic { return &Basic{} }
 // Validate returns the subset of orders that pass validation.
 //
 //   - Symbol must be non-empty
-//   - Quantity must be > 0
+//   - Quantity must be > 0 and a whole number of shares: the broker
+//     takes whole shares, so a fractional order would be refused at
+//     submission
 //   - Type must be Market or Limit
 //   - Limit orders must carry a positive Limit price
+//   - An order with protective legs must carry both a take-profit and a
+//     stop-loss: the broker places a bracket or nothing, so a lone leg
+//     would lose the other
 //   - An order with protective legs must be a limit order: a bracket
 //     has no entry price without one
 func (b *Basic) Validate(_ job.Context, orders []order.Order) ([]order.Order, error) {
@@ -86,10 +92,14 @@ func (b *Basic) Validate(_ job.Context, orders []order.Order) ([]order.Order, er
 			rejected = append(rejected, Reason{Order: o, Reason: "empty symbol"})
 		case o.Quantity <= 0:
 			rejected = append(rejected, Reason{Order: o, Reason: "quantity must be > 0"})
+		case o.Quantity != math.Trunc(o.Quantity):
+			rejected = append(rejected, Reason{Order: o, Reason: "quantity must be a whole number of shares"})
 		case o.Type != order.Market && o.Type != order.Limit:
 			rejected = append(rejected, Reason{Order: o, Reason: "unsupported order type"})
 		case o.Type == order.Limit && (o.Limit == nil || *o.Limit <= 0):
 			rejected = append(rejected, Reason{Order: o, Reason: "limit orders require a positive Limit price"})
+		case (o.TakeProfit != nil || o.StopLoss != nil) && !o.IsBracket():
+			rejected = append(rejected, Reason{Order: o, Reason: "protective orders require both a take-profit and a stop-loss"})
 		case (o.TakeProfit != nil || o.StopLoss != nil) && (o.Type != order.Limit || o.Limit == nil):
 			rejected = append(rejected, Reason{Order: o, Reason: "protective legs require a limit order with a price"})
 		default:

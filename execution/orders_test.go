@@ -120,6 +120,26 @@ func TestLiveExecutor_BracketWithoutLimitIsRejected(t *testing.T) {
 	}
 }
 
+// An order with only one protective leg cannot be sent to the broker,
+// which places a bracket or nothing, so it is rejected rather than
+// trading without the protection it asked for.
+func TestLiveExecutor_LoneProtectiveLegIsRejected(t *testing.T) {
+	b := &fakeBroker{}
+	exec := execution.NewBroker(b)
+
+	limit, sl := 186.0, 180.0
+	_, err := exec.Submit(context.Background(), order.Order{
+		Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+		Limit: &limit, StopLoss: &sl,
+	})
+	if err == nil {
+		t.Fatal("expected an error for an order with a lone protective leg")
+	}
+	if len(b.orders) != 0 || len(b.limitOrders) != 0 || len(b.bracketOrders) != 0 {
+		t.Fatal("the order was sent to the broker anyway")
+	}
+}
+
 // A limit order defaults to GTC so that it rests across sessions, the
 // same as the backtest.
 func TestLiveExecutor_LimitOrderDefaultsToGTC(t *testing.T) {

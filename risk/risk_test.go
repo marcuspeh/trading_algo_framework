@@ -117,3 +117,55 @@ func TestBasic_ProtectiveLegsRequireALimitPrice(t *testing.T) {
 		})
 	}
 }
+
+// A lone protective leg cannot be sent to the broker, which places a
+// bracket or nothing, so the order is rejected rather than trading
+// without the protection it asked for.
+func TestBasic_ProtectiveOrderNeedsBothLegs(t *testing.T) {
+	tp, sl := 190.0, 180.0
+	limit := 186.0
+
+	cases := []struct {
+		name  string
+		order order.Order
+	}{
+		{
+			name:  "take-profit only",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit, Limit: &limit, TakeProfit: &tp},
+		},
+		{
+			name:  "stop-loss only",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit, Limit: &limit, StopLoss: &sl},
+		},
+		{
+			name:  "take-profit only on a market order",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Market, TakeProfit: &tp},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kept, err := risk.NewBasic().Validate(nil, []order.Order{tc.order})
+			if len(kept) != 0 {
+				t.Fatalf("kept=%d want 0", len(kept))
+			}
+			if len(risk.Rejected(err)) != 1 {
+				t.Fatalf("expected one rejection, got %v", err)
+			}
+		})
+	}
+}
+
+// The broker takes whole shares, so a fractional quantity is rejected
+// here rather than refused later at submission.
+func TestBasic_RejectsFractionalQuantity(t *testing.T) {
+	kept, err := risk.NewBasic().Validate(nil, []order.Order{
+		{Symbol: "AAPL", Side: order.Buy, Quantity: 10.5, Type: order.Market},
+	})
+	if len(kept) != 0 {
+		t.Fatalf("kept=%d want 0", len(kept))
+	}
+	if len(risk.Rejected(err)) != 1 {
+		t.Fatalf("expected one rejection, got %v", err)
+	}
+}

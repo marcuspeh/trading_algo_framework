@@ -62,6 +62,14 @@ func (e *Broker) Submit(ctx context.Context, o order.Order) (order.Result, error
 			"executor: quantity %v is not a whole number of shares", o.Quantity)
 	}
 
+	// The broker places a bracket or nothing: a lone protective leg
+	// would be silently dropped on the way there, so the order is
+	// refused instead.
+	if (o.TakeProfit != nil || o.StopLoss != nil) && !o.IsBracket() {
+		return order.Result{}, fmt.Errorf(
+			"executor: a protective order requires both a take-profit and a stop-loss")
+	}
+
 	base := broker.OrderRequest{
 		Contract:      broker.Contract{Symbol: o.Symbol},
 		Action:        o.Side.String(),

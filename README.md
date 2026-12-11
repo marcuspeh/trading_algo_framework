@@ -369,7 +369,9 @@ order.Order{
 
 An order with both legs and a limit price is sent as a bracket. An order
 carrying legs but no limit price is rejected rather than silently sent as a
-plain order.
+plain order. An order carrying only one leg is rejected too: the broker
+places a bracket or nothing, so a lone take-profit or a lone stop-loss
+would lose the other.
 
 The default time in force is `GTC`, so a resting limit order survives the
 session - the same in backtest and live.

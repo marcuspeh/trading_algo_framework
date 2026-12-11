@@ -51,7 +51,9 @@ type Order struct {
 	TIF string
 
 	// TakeProfit and StopLoss attach protective legs to a limit order.
-	// An order carrying both is sent as a bracket.
+	// An order carrying both is sent as a bracket. An order carrying
+	// only one is rejected: the broker places a bracket or nothing, so
+	// a lone leg would lose the other.
 	TakeProfit *float64
 	StopLoss   *float64
 
