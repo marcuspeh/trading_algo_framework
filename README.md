@@ -132,7 +132,7 @@ and live:
 - `Bars(symbols []string, lookback int) (map[string][]order.Bar, error)`
 - `Constituents(etf string) ([]string, error)`
 - `Position(symbol) order.Position`, `Positions() []order.Position`
-- `Cash() float64`, `PortfolioValue() float64`
+- `Cash() float64`, `CashKnown() bool`, `PortfolioValue() float64`
 - `OpenOrders() ([]order.Order, error)`, `CancelOrder(id string) error`,
   `UpdateOrder(id string, limit float64) error`
 - `IsTradingDay(date) bool`
@@ -242,6 +242,33 @@ The executor is the same in both modes. What differs is the broker behind it:
 an in-memory mock for a backtest, the ibkr-proxy service for a live run.
 That is what makes "the same handler produces the same orders" true rather
 than merely intended.
+
+### Cash in live mode
+
+A backtest knows its cash: it starts with a figure and every fill changes
+it. A live account does not report one - the broker reports a net asset
+value, which is the cash plus the positions. The framework derives the cash
+from it, as the NAV less the market value of the positions marked at the
+session's own close.
+
+That derivation only works when the NAV and the marks are about the same
+moment, so the cash is reported as *unknown* when they are not:
+
+- a position has no bar for the session, because the service has not
+  published it yet
+- the session is open, so the broker's NAV carries the intraday P&L while
+  the marks are the previous session's close
+
+An unknown cash reads as zero, and zero is a balance like any other, so
+`ctx.CashKnown()` says which it is. A strategy that sizes an order off the
+cash should ask first:
+
+```go
+if !ctx.CashKnown() {
+    ctx.Logger().Warn("cash is unknown; no new positions today")
+    return nil, nil
+}
+```
 
 ### Market data
 

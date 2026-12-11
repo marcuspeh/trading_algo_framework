@@ -16,17 +16,21 @@ import (
 //
 // The market client satisfies it. The reconciler uses it to derive the
 // account's cash, which the broker does not report.
+//
+// The marks are asked for in one batch: the positions share a window,
+// so the service is asked once for all of them rather than once per
+// position.
 type PriceLookup interface {
-	Bars(ctx context.Context, symbol string, lookback int, asOf time.Time) ([]order.Bar, error)
+	BarsBatch(ctx context.Context, symbols []string, lookback int, asOf time.Time) (map[string][]order.Bar, error)
 }
 
 // Reconciler overwrites a portfolio.Live with broker state. The broker
 // is the source of truth.
 type Reconciler struct {
-	broker Client
-	logger Logger
-	mirror *portfolio.Live
-	prices PriceLookup
+	broker  Client
+	logger  Logger
+	mirror  *portfolio.Live
+	prices  PriceLookup
 	session *clock.Session
 }
 
@@ -157,19 +161,56 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Result, error) {
 // to be that session's own bar: when the service has not published it
 // yet, the newest bar it has is an earlier session's, and valuing a
 // position at it would leave the cash quietly wrong.
+//
+// The NAV and the marks also have to be about the same moment. The
+// broker values the account live, so between the open and the close
+// the NAV carries the session's intraday P&L while the marks are the
+// previous session's close. The difference between the two would land
+// in the cash, so the cash is reported unknown instead.
 func (r *Reconciler) deriveCash(ctx context.Context, nav float64, hasNav bool, positions []order.Position) (float64, bool) {
 	if !hasNav || r.prices == nil || r.session == nil {
 		return 0, false
 	}
 
-	asOf := r.session.Anchor(r.session.Clock().Now())
+	now := r.session.Clock().Now()
+	today := clock.NYSEStartOfDay(now)
+	asOf := r.session.Anchor(now)
+
+	if r.session.IsTradingDay(today) && now.After(r.session.Open(today)) && now.Before(r.session.Close(today)) {
+		// The account is valued live and the marks are a session old,
+		// so the intraday P&L would be booked as cash.
+		r.logger.Warn("reconcile: the account is valued intraday",
+			"session", today.Format("2006-01-02"),
+		)
+		return 0, false
+	}
+
+	symbols := make([]string, 0, len(positions))
+	seen := make(map[string]bool, len(positions))
+	for _, pos := range positions {
+		if pos.Quantity == 0 || seen[pos.Symbol] {
+			continue
+		}
+		seen[pos.Symbol] = true
+		symbols = append(symbols, pos.Symbol)
+	}
+	if len(symbols) == 0 {
+		return nav, true
+	}
+
+	bars, err := r.prices.BarsBatch(ctx, symbols, 1, asOf)
+	if err != nil {
+		r.logger.Warn("reconcile: no marks for the positions", "err", err.Error())
+		return 0, false
+	}
+
 	marketValue := 0.0
 	for _, pos := range positions {
 		if pos.Quantity == 0 {
 			continue
 		}
-		bars, err := r.prices.Bars(ctx, pos.Symbol, 1, asOf)
-		if err != nil || len(bars) == 0 {
+		series := bars[pos.Symbol]
+		if len(series) == 0 {
 			// A position with no mark leaves the cash unknown: a
 			// cash figure built on a missing price would be wrong,
 			// not merely imprecise.
@@ -179,7 +220,7 @@ func (r *Reconciler) deriveCash(ctx context.Context, nav float64, hasNav bool, p
 			)
 			return 0, false
 		}
-		mark := bars[len(bars)-1]
+		mark := series[len(series)-1]
 		if !sameDate(mark.Timestamp, asOf) {
 			// The session's bar is not published yet, so the newest bar
 			// is an earlier session's. It is a price, but not the one

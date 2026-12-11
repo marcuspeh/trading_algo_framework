@@ -273,6 +273,15 @@ func (c *ctx) Cash() float64 {
 	return c.portfolio.Cash()
 }
 
+// CashKnown reports whether the cash balance is known.
+//
+// A live account whose cash could not be derived has no cash the
+// strategy should spend: the figure reads as zero, and zero would
+// look like an account holding nothing.
+func (c *ctx) CashKnown() bool {
+	return c.portfolio.CashKnown()
+}
+
 func (c *ctx) PortfolioValue() float64 {
 	return c.portfolio.Value()
 }

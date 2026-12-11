@@ -240,6 +240,19 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 	opened := candidates[:free]
 	skipped := candidates[free:]
 
+	// The cash has to be known before an entry is sized. A live
+	// account whose cash could not be derived reads as zero, and an
+	// entry sized off that zero would be funded by a figure the
+	// framework could not vouch for. Exits do not depend on the cash,
+	// so they still go out.
+	cashKnown := ctx.CashKnown()
+	if !cashKnown {
+		ctx.Logger().Warn("cash is unknown; no new positions today",
+			"date", date.Format("2006-01-02"),
+		)
+		opened = nil
+	}
+
 	value := ctx.PortfolioValue()
 	budget := value / float64(limit)
 	cash := ctx.Cash()

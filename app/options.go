@@ -271,6 +271,12 @@ func WithBacktest(cfg BacktestConfig) Option {
 type LiveConfig struct {
 	Broker execution.Client
 
+	// Clock is the clock the live stack reads the time from. It is
+	// optional: a live run reads the wall clock. A run that supplies
+	// one runs against that clock's time, which is how the live stack
+	// can be exercised without waiting for the market.
+	Clock clock.Clock
+
 	// FillWebhook is the address the broker's fill reports arrive on,
 	// e.g. "127.0.0.1:8000". It is empty when the run does not listen
 	// for them.

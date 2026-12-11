@@ -173,8 +173,14 @@ type fixedPrices struct {
 	bar order.Bar
 }
 
-func (p fixedPrices) Bars(context.Context, string, int, time.Time) ([]order.Bar, error) {
-	return []order.Bar{p.bar}, nil
+func (p fixedPrices) BarsBatch(_ context.Context, symbols []string, _ int, _ time.Time) (map[string][]order.Bar, error) {
+	out := make(map[string][]order.Bar, len(symbols))
+	for _, symbol := range symbols {
+		bar := p.bar
+		bar.Symbol = symbol
+		out[symbol] = []order.Bar{bar}
+	}
+	return out, nil
 }
 
 // sessionAt returns a session whose clock reads the given time, so the
@@ -250,5 +256,91 @@ func TestReconciler_LeavesCashUnknownWhenTheMarkIsStale(t *testing.T) {
 	// the derived cash, not the broker's truth.
 	if got := mirror.Position("AAPL").Quantity; got != 10 {
 		t.Errorf("AAPL=%f want 10", got)
+	}
+}
+
+// batchPrices answers with a bar per symbol and records the calls it
+// was asked for.
+type batchPrices struct {
+	mu    sync.Mutex
+	calls [][]string
+	bars  map[string]order.Bar
+}
+
+func (p *batchPrices) BarsBatch(_ context.Context, symbols []string, _ int, _ time.Time) (map[string][]order.Bar, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, append([]string(nil), symbols...))
+	out := make(map[string][]order.Bar, len(symbols))
+	for _, symbol := range symbols {
+		bar, ok := p.bars[symbol]
+		if !ok {
+			continue
+		}
+		out[symbol] = []order.Bar{bar}
+	}
+	return out, nil
+}
+
+// The marks for the positions are asked for in one batch, not one
+// request per position.
+func TestReconciler_AsksForTheMarksInOneBatch(t *testing.T) {
+	now := time.Date(2024, 1, 10, 17, 0, 0, 0, clock.NYSE)
+	b := &fakeBroker{
+		positions: []execution.PositionResponse{
+			{ConId: 1, Symbol: "AAPL", Quantity: 10, AverageCost: 100},
+			{ConId: 2, Symbol: "MSFT", Quantity: 5, AverageCost: 200},
+		},
+		nav: 5000,
+	}
+	day := time.Date(2024, 1, 10, 0, 0, 0, 0, clock.NYSE)
+	prices := &batchPrices{bars: map[string]order.Bar{
+		"AAPL": {Symbol: "AAPL", Timestamp: day, Close: 100},
+		"MSFT": {Symbol: "MSFT", Timestamp: day, Close: 200},
+	}}
+	mirror := portfolio.NewLive()
+	r := execution.NewReconciler(b, mirror, nil).WithPrices(prices, sessionAt(now))
+
+	res, err := r.Reconcile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.HasCash {
+		t.Fatal("the cash was not derived")
+	}
+	if res.Cash != 3000 {
+		t.Errorf("cash=%f want 3000 (5000 NAV less 10 x 100 and 5 x 200)", res.Cash)
+	}
+	if len(prices.calls) != 1 {
+		t.Fatalf("the marks were asked for %d times, want 1", len(prices.calls))
+	}
+	if got := len(prices.calls[0]); got != 2 {
+		t.Errorf("the batch carried %d symbols, want 2", got)
+	}
+}
+
+// The broker values the account live, so between the open and the
+// close the NAV carries the session's intraday P&L while the marks are
+// the previous session's close. The difference would land in the cash,
+// so the cash is reported unknown instead.
+func TestReconciler_LeavesCashUnknownWhenTheAccountIsValuedIntraday(t *testing.T) {
+	// 10:00 ET on a Wednesday: the session is open.
+	now := time.Date(2024, 1, 10, 10, 0, 0, 0, clock.NYSE)
+	b := onePositionBroker(5000)
+	mirror := portfolio.NewLive()
+	r := execution.NewReconciler(b, mirror, nil).WithPrices(
+		fixedPrices{bar: order.Bar{Symbol: "AAPL", Timestamp: time.Date(2024, 1, 10, 0, 0, 0, 0, clock.NYSE), Close: 100}},
+		sessionAt(now),
+	)
+
+	res, err := r.Reconcile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HasCash {
+		t.Errorf("the cash was derived from an intraday NAV: %f", res.Cash)
+	}
+	if mirror.CashKnown() {
+		t.Error("the mirror reports a cash it cannot know")
 	}
 }

@@ -188,6 +188,19 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		}
 	}
 
+	// The cash has to be known before an entry is sized. A live
+	// account whose cash could not be derived reads as zero, and an
+	// entry sized off that zero would be funded by a figure the
+	// framework could not vouch for. Exits do not depend on the cash,
+	// so they still go out.
+	opens := candidates
+	if !ctx.CashKnown() {
+		ctx.Logger().Warn("cash is unknown; no new positions today",
+			"date", date.Format("2006-01-02"),
+		)
+		opens = nil
+	}
+
 	// Each symbol gets an equal share of the portfolio, whatever the
 	// other one is doing. With one symbol in the universe that is the
 	// whole portfolio; a symbol the service could not serve keeps its
@@ -203,7 +216,7 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		priceOf[s.symbol] = s.price
 	}
 
-	orders := make([]order.Order, 0, len(closes)+len(candidates))
+	orders := make([]order.Order, 0, len(closes)+len(opens))
 	orders = append(orders, closes...)
 
 	// The closes come first: a short's cover frees cash before the
@@ -212,7 +225,7 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		cash += cashChange(o, priceOf)
 	}
 
-	for _, s := range candidates {
+	for _, s := range opens {
 		side := order.Buy
 		if s.short() {
 			side = order.Sell

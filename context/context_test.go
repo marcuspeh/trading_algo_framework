@@ -49,6 +49,7 @@ func (f *fakeUniverse) Constituents(_ context.Context, etf string, asOf time.Tim
 type fakePortfolio struct{}
 
 func (fakePortfolio) Cash() float64                  { return 1000 }
+func (fakePortfolio) CashKnown() bool                { return true }
 func (fakePortfolio) Position(string) order.Position { return order.Position{} }
 func (fakePortfolio) Positions() []order.Position    { return nil }
 func (fakePortfolio) Value() float64                 { return 1000 }
@@ -545,5 +546,52 @@ func TestContext_BarsRejectsAnEmptyBatch(t *testing.T) {
 	}
 	if _, err := c.Bars([]string{"AAPL", ""}, 1); err == nil {
 		t.Fatal("expected an error for a blank symbol")
+	}
+}
+
+// unknownCashPortfolio is an account whose cash could not be
+// established: the cash reads as zero, but it is not a balance of zero.
+type unknownCashPortfolio struct{ fakePortfolio }
+
+func (unknownCashPortfolio) Cash() float64   { return 0 }
+func (unknownCashPortfolio) CashKnown() bool { return false }
+
+// The Context passes on whether the cash is known, so a strategy can
+// tell an account holding nothing from an account whose cash could not
+// be derived.
+func TestContext_CashKnown(t *testing.T) {
+	known, err := tfcontext.New(tfcontext.Options{
+		Calendar:  published.New(),
+		Clock:     &backtestClock{t: time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC)},
+		Portfolio: fakePortfolio{},
+		Market:    &fakeMarket{},
+		Universe:  &fakeUniverse{},
+		Config:    fakeConfig{},
+		Logger:    nopLogger{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !known.CashKnown() {
+		t.Error("a backtest's cash is known")
+	}
+
+	unknown, err := tfcontext.New(tfcontext.Options{
+		Calendar:  published.New(),
+		Clock:     &backtestClock{t: time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC)},
+		Portfolio: unknownCashPortfolio{},
+		Market:    &fakeMarket{},
+		Universe:  &fakeUniverse{},
+		Config:    fakeConfig{},
+		Logger:    nopLogger{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknown.CashKnown() {
+		t.Error("an account whose cash could not be derived reports a known cash")
+	}
+	if unknown.Cash() != 0 {
+		t.Errorf("cash=%f want 0", unknown.Cash())
 	}
 }

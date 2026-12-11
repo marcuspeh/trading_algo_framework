@@ -214,6 +214,9 @@ func (a *App) resolveLive() error {
 	}
 
 	a.clock = clock.NewReal()
+	if cfg.Clock != nil {
+		a.clock = cfg.Clock
+	}
 	a.session = clock.NewSession(a.clock, a.calendar)
 	a.portfolio = portfolio.NewLive()
 

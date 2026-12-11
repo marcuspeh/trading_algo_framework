@@ -65,6 +65,14 @@ type Context interface {
 	Position(symbol string) order.Position
 	Positions() []order.Position
 	Cash() float64
+	// CashKnown reports whether the cash balance is known.
+	//
+	// A cash balance that could not be established reads as zero, and
+	// zero is a balance like any other. A live account whose positions
+	// have no mark has no cash the framework can vouch for, and a
+	// strategy that sizes an order off that zero would skip an entry
+	// it could have made. Ask before you spend the cash.
+	CashKnown() bool
 	PortfolioValue() float64
 	Config() Config
 	Logger() Logger

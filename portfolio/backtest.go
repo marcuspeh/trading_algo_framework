@@ -31,6 +31,10 @@ func (p *Backtest) Cash() float64 {
 	return p.cash
 }
 
+// CashKnown reports that the cash is known: a backtest tracks it
+// exactly, from the starting cash and the fills.
+func (p *Backtest) CashKnown() bool { return true }
+
 func (p *Backtest) Position(symbol string) order.Position {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

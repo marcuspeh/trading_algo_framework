@@ -13,6 +13,7 @@ import (
 	"github.com/marcuspeh/trading-framework/calendar"
 	"github.com/marcuspeh/trading-framework/calendar/published"
 	"github.com/marcuspeh/trading-framework/clients"
+	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/job"
 	"github.com/marcuspeh/trading-framework/order"
 	"github.com/marcuspeh/trading-framework/portfolio"
@@ -92,11 +93,18 @@ func TestApp_LiveCashIsDerived(t *testing.T) {
 		nav: 100_000,
 	}
 
+	// The run happens after the close, so the account's NAV and the
+	// session's marks are about the same moment and the cash can be
+	// derived from them.
+	now := time.Date(2024, 1, 10, 17, 0, 0, 0, clock.NYSE)
+	clk := clock.NewBacktest(now)
+	clk.Set(now)
+
 	// Bars for the last several sessions, at 50. The reconciler marks
 	// the position at the session the clock is anchored to, which is
 	// the last session whose close has passed.
 	bars := map[string][]order.Bar{}
-	for _, d := range recentSessions() {
+	for _, d := range sessionsEndingAt(now) {
 		bars["AAPL"] = append(bars["AAPL"], order.Bar{
 			Symbol: "AAPL", Timestamp: d, Close: 50,
 		})
@@ -104,7 +112,7 @@ func TestApp_LiveCashIsDerived(t *testing.T) {
 
 	a := NewApp(
 		WithCalendarProvider(published.New()),
-		WithLive(LiveConfig{Broker: b}),
+		WithLive(LiveConfig{Broker: b, Clock: clk}),
 		WithMarketClient(clients.NewStaticBars(bars)),
 		WithUniverseClient(liveFakeUniverse{}),
 		WithConfigClient(liveFakeConfig{}),
@@ -207,11 +215,17 @@ func (c *captureLogger) all() []string {
 
 // recentSessions returns the last ten sessions, most recent first.
 func recentSessions() []time.Time {
+	return sessionsEndingAt(time.Now().In(calendar.NYSE))
+}
+
+// sessionsEndingAt returns the ten sessions ending on the given date,
+// most recent first.
+func sessionsEndingAt(date time.Time) []time.Time {
 	out := make([]time.Time, 0, 10)
-	day := time.Now().In(calendar.NYSE)
+	day := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, calendar.NYSE)
 	for i := 0; len(out) < 10; i++ {
 		if published.TradingDay(day) {
-			out = append(out, time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, calendar.NYSE))
+			out = append(out, day)
 		}
 		day = day.AddDate(0, 0, -1)
 	}
