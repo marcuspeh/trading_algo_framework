@@ -177,7 +177,7 @@ func (m *Market) Bars(ctx context.Context, symbol string, lookback int, asOf tim
 		return nil, err
 	}
 
-	bars, err := m.barsIn(ctx, symbol, from, fetchTo)
+	bars, err := m.barsIn(ctx, symbol, from, fetchTo, to)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +272,7 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 			if symbol == "" {
 				continue
 			}
-			bars := m.store(symbol, toBars(symbol, r.Bars), w.from)
+			bars := m.store(symbol, toBars(symbol, r.Bars), w.from, w.to, to)
 			trimmed := trimBars(bars, lookback, to)
 			if len(trimmed) == 0 {
 				continue
@@ -351,7 +351,7 @@ func (m *Market) Bar(symbol string, date time.Time) (order.Bar, bool) {
 	from := day.AddDate(0, 0, -10)
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
-	bars, err := m.barsIn(ctx, symbol, from, day)
+	bars, err := m.barsIn(ctx, symbol, from, day, day)
 	if err != nil {
 		return order.Bar{}, false
 	}
@@ -362,7 +362,12 @@ func (m *Market) Bar(symbol string, date time.Time) (order.Bar, bool) {
 // missing.
 //
 // The caller must not hold the lock.
-func (m *Market) barsIn(ctx context.Context, symbol string, from, to time.Time) ([]order.Bar, error) {
+//
+// `session` is the session the request is anchored on. A request that
+// reaches beyond it asks for days after the session, which the service
+// has settled already, so its answer is final even when it holds no
+// bar.
+func (m *Market) barsIn(ctx context.Context, symbol string, from, to, session time.Time) ([]order.Bar, error) {
 	// Only the part of the window the service has not already been
 	// asked about is fetched. A backtest advancing one day at a time
 	// therefore costs one bar per day rather than a whole window.
@@ -380,7 +385,7 @@ func (m *Market) barsIn(ctx context.Context, symbol string, from, to time.Time) 
 		fetched = toBars(symbol, resp.Bars)
 	}
 
-	return m.store(symbol, fetched, needFrom), nil
+	return m.store(symbol, fetched, needFrom, needTo, session), nil
 }
 
 // neededWindow returns the range that still has to be fetched for a
@@ -422,7 +427,10 @@ func (m *Market) neededWindow(symbol string, from, to time.Time) (time.Time, tim
 // lose each other's bars. The merge is pure work on the bars in hand,
 // so holding the lock across it costs nothing and keeps the update
 // atomic.
-func (m *Market) store(symbol string, fetched []order.Bar, needFrom time.Time) []order.Bar {
+//
+// `needTo` is the end of the range that was asked for and `session` the
+// session the request was anchored on.
+func (m *Market) store(symbol string, fetched []order.Bar, needFrom, needTo, session time.Time) []order.Bar {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -435,17 +443,22 @@ func (m *Market) store(symbol string, fetched []order.Bar, needFrom time.Time) [
 	// returned, not at the end of the request. A session whose bar has
 	// not been published yet is then still outstanding, and the next
 	// request asks for it again.
-	//
-	// When the service returns nothing at all, nothing is recorded:
-	// the range has not been answered for, and the next request has to
-	// try again.
 	switch {
 	case len(fetched) > 0:
 		m.coverage[symbol] = mergeCoverage(entry, needFrom, fetched[len(fetched)-1].Timestamp)
 	case len(cached) > 0 && entry != nil:
 		// The service had nothing new; leave the coverage as it was.
 		m.coverage[symbol] = entry
+	case needTo.After(session):
+		// The service has answered for a range that reaches beyond the
+		// session and holds no bar for this symbol: the symbol has not
+		// started trading yet. The range is recorded so it is not asked
+		// for again. The range beyond it is asked for once the window
+		// reaches it, so the first bar is still found.
+		m.coverage[symbol] = mergeCoverage(entry, needFrom, needTo)
 	}
+	// Otherwise nothing is recorded: the range has not been answered
+	// for, and the next request has to try again.
 
 	return merged
 }
