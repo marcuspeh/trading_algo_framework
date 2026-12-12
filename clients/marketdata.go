@@ -126,8 +126,13 @@ func (m *Market) WithHorizon(end time.Time) *Market {
 // The horizon does not shorten the series the adapter serves. Every
 // read is trimmed to the session it was asked for, so a bar the
 // strategy has not reached yet is never in its hands.
+//
+// The horizon is a trading date, so it is anchored on the NYSE
+// calendar like every other date the adapter works with.
 func (m *Market) SetHorizon(end time.Time) {
-	m.horizon = end
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.horizon = nyseDay(end)
 }
 
 // WithTimeout sets the deadline applied to each call to the service.
@@ -246,8 +251,8 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 
 	out := make(map[string][]order.Bar, len(symbols))
 	for w, group := range groups {
-		ctx, cancel := context.WithTimeout(ctx, m.batchTimeout(len(group)))
-		resp, err := m.client.GetBarsBatch(ctx, group, w.from, w.to)
+		reqCtx, cancel := context.WithTimeout(ctx, m.batchTimeout(len(group)))
+		resp, err := m.client.GetBarsBatch(reqCtx, group, w.from, w.to)
 		cancel()
 		if err != nil {
 			return nil, err
@@ -411,14 +416,20 @@ func (m *Market) neededWindow(symbol string, from, to time.Time) (time.Time, tim
 
 // store merges the freshly fetched bars into the cache for a symbol and
 // returns the merged series.
+//
+// The read of the cache, the merge and the write-back happen under the
+// lock, so two callers fetching the same symbol at the same time cannot
+// lose each other's bars. The merge is pure work on the bars in hand,
+// so holding the lock across it costs nothing and keeps the update
+// atomic.
 func (m *Market) store(symbol string, fetched []order.Bar, needFrom time.Time) []order.Bar {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	cached, entry := m.cache[symbol], m.coverage[symbol]
-	m.mu.Unlock()
 
 	merged := mergeBars(cached, fetched)
 
-	m.mu.Lock()
 	m.cache[symbol] = merged
 	// The covered range ends at the last bar the service actually
 	// returned, not at the end of the request. A session whose bar has
@@ -435,7 +446,6 @@ func (m *Market) store(symbol string, fetched []order.Bar, needFrom time.Time) [
 		// The service had nothing new; leave the coverage as it was.
 		m.coverage[symbol] = entry
 	}
-	m.mu.Unlock()
 
 	return merged
 }
@@ -626,11 +636,18 @@ func (m *Market) windowFor(lookback int, asOf time.Time) (from, to time.Time, er
 // are adjusted together, so the series is continuous within a chunk,
 // and a chunk boundary is the one place a price can step.
 func (m *Market) prefetchEnd(to time.Time) (time.Time, error) {
-	if !m.horizon.After(to) {
+	// The horizon is read under the lock, and the lock is released
+	// again before the calendar is asked: the walk back to a trading
+	// day is I/O, and the lock is not held across it.
+	m.mu.Lock()
+	horizon := m.horizon
+	m.mu.Unlock()
+
+	if !horizon.After(to) {
 		return to, nil
 	}
 
-	end := m.horizon
+	end := horizon
 	if chunk := chunkEnd(to, prefetchChunkDays); chunk.Before(end) {
 		end = chunk
 	}
