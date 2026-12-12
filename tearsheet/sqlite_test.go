@@ -127,6 +127,56 @@ func TestSQLiteStore_Runs(t *testing.T) {
 	}
 }
 
+// A run that is loaded back is grouped by the day it was traded on, and
+// not by the day its timestamps fall on in UTC.
+func TestSQLiteStore_LoadRestoresTheNYSEday(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	key := "momentum/live"
+
+	// 4pm and 9pm on 2 January, in NYSE time, and 9pm on 31 January.
+	// The second sample is 2am on 3 January in UTC, and the third is
+	// 2am on 1 February in UTC.
+	evts := tearsheet.Events{Equity: []tearsheet.Point{
+		{Time: time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), Value: 10_000},
+		{Time: time.Date(2026, 1, 3, 2, 0, 0, 0, time.UTC), Value: 10_250},
+		{Time: time.Date(2026, 2, 1, 2, 0, 0, 0, time.UTC), Value: 10_500},
+	}}
+	run := tearsheet.Run{Strategy: "momentum", Mode: "live"}
+	if err := store.Save(ctx, key, run, evts); err != nil {
+		t.Fatal(err)
+	}
+
+	// A service that restarts loads its history back and carries on.
+	w := tearsheet.NewWriter(t.TempDir(), func(day time.Time) string { return "tearsheet.html" }, nil).
+		WithStore(store, key, run)
+	if err := w.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rep := w.Report(tearsheet.Meta{})
+
+	// The two samples of 2 January are one day, and the last of them
+	// is the one the day closes on.
+	if len(rep.Daily) != 2 {
+		t.Fatalf("daily points=%d want 2: %+v", len(rep.Daily), rep.Daily)
+	}
+	if got := rep.Daily[0].Time.Format("2006-01-02"); got != "2026-01-02" {
+		t.Fatalf("first day=%s want 2026-01-02", got)
+	}
+	if rep.Daily[0].Value != 10_250 {
+		t.Fatalf("the close of 2 January=%v want 10250", rep.Daily[0].Value)
+	}
+	if got := rep.Daily[1].Time.Format("2006-01-02"); got != "2026-01-31" {
+		t.Fatalf("second day=%s want 2026-01-31", got)
+	}
+
+	// The month is the month the run was traded in, and not the month
+	// the last sample falls on in UTC.
+	if len(rep.Monthly) != 1 || rep.Monthly[0].Month != "2026-01" {
+		t.Fatalf("monthly=%+v want a single 2026-01", rep.Monthly)
+	}
+}
+
 // newStore returns a store backed by a temporary file.
 func newStore(t *testing.T) *tearsheet.SQLiteStore {
 	t.Helper()

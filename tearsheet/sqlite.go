@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/order"
 
 	_ "modernc.org/sqlite" // the pure-Go SQLite driver
@@ -186,6 +187,17 @@ func (s *SQLiteStore) write(ctx context.Context, key string, run Run, evts Event
 	return nil
 }
 
+// parseAt reads a timestamp the store wrote.
+//
+// The store keeps timestamps in UTC, but a live run records them on the
+// NYSE calendar, so a timestamp read back is re-expressed in NYSE: a
+// sample taken after the close belongs to the day it was taken on, and
+// not to the day it happens to fall on in UTC.
+func parseAt(at string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, at)
+	return t.In(clock.NYSE)
+}
+
 // Load returns the run and the events stored under the key.
 //
 // A key that was never saved returns a zero Run and no events.
@@ -201,8 +213,8 @@ func (s *SQLiteStore) Load(ctx context.Context, key string) (Run, Events, error)
 	case err != nil:
 		return Run{}, Events{}, fmt.Errorf("tearsheet: load run: %w", err)
 	}
-	run.Start, _ = time.Parse(time.RFC3339Nano, start)
-	run.End, _ = time.Parse(time.RFC3339Nano, end)
+	run.Start = parseAt(start)
+	run.End = parseAt(end)
 
 	var evts Events
 
@@ -218,7 +230,7 @@ func (s *SQLiteStore) Load(ctx context.Context, key string) (Run, Events, error)
 			rows.Close()
 			return Run{}, Events{}, fmt.Errorf("tearsheet: load equity: %w", err)
 		}
-		p.Time, _ = time.Parse(time.RFC3339Nano, at)
+		p.Time = parseAt(at)
 		evts.Equity = append(evts.Equity, p)
 	}
 	if err := rows.Err(); err != nil {
@@ -239,7 +251,7 @@ func (s *SQLiteStore) Load(ctx context.Context, key string) (Run, Events, error)
 			frows.Close()
 			return Run{}, Events{}, fmt.Errorf("tearsheet: load fills: %w", err)
 		}
-		f.Time, _ = time.Parse(time.RFC3339Nano, at)
+		f.Time = parseAt(at)
 		if side == order.Sell.String() {
 			f.Side = order.Sell
 		} else {
@@ -273,8 +285,8 @@ func (s *SQLiteStore) Runs(ctx context.Context, strategy string) ([]Run, error) 
 		if err := rows.Scan(&run.Strategy, &run.Mode, &start, &end, &run.Starting, &run.Currency); err != nil {
 			return nil, fmt.Errorf("tearsheet: runs: %w", err)
 		}
-		run.Start, _ = time.Parse(time.RFC3339Nano, start)
-		run.End, _ = time.Parse(time.RFC3339Nano, end)
+		run.Start = parseAt(start)
+		run.End = parseAt(end)
 		out = append(out, run)
 	}
 	if err := rows.Err(); err != nil {
