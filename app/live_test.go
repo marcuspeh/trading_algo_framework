@@ -295,3 +295,87 @@ func TestApp_LiveDoesNotPrefetch(t *testing.T) {
 		t.Errorf("a live run told the market client to prefetch to %v", mkt.horizon)
 	}
 }
+
+// warmupRecordingBars is a market client that remembers the history
+// it was asked for.
+type warmupRecordingBars struct {
+	*clients.StaticBars
+	mu       sync.Mutex
+	asked    [][]string
+	lookback []int
+}
+
+func (m *warmupRecordingBars) BarsBatch(ctx context.Context, symbols []string, lookback int, asOf time.Time) (map[string][]order.Bar, error) {
+	m.mu.Lock()
+	m.asked = append(m.asked, symbols)
+	m.lookback = append(m.lookback, lookback)
+	m.mu.Unlock()
+	return m.StaticBars.BarsBatch(ctx, symbols, lookback, asOf)
+}
+
+// askedFor reports whether the market client was asked for the
+// history of the given symbol with the given lookback.
+func (m *warmupRecordingBars) askedFor(symbol string, lookback int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, symbols := range m.asked {
+		if m.lookback[i] != lookback {
+			continue
+		}
+		for _, s := range symbols {
+			if s == symbol {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A live run warms up like a backtest does.
+//
+// The warmup asks for the history that ends at the session that has
+// closed - the same history the strategy reads - so the first job of
+// the run does not pay for a cold fetch.
+func TestApp_LiveWarmsUp(t *testing.T) {
+	b := &liveFakeBroker{nav: 100_000}
+
+	now := time.Date(2024, 1, 10, 17, 0, 0, 0, clock.NYSE)
+	clk := clock.NewBacktest(now)
+	clk.Set(now)
+
+	bars := map[string][]order.Bar{}
+	for _, d := range sessionsEndingAt(now) {
+		bars["AAPL"] = append(bars["AAPL"], order.Bar{
+			Symbol: "AAPL", Timestamp: d, Close: 50,
+		})
+	}
+	mkt := &warmupRecordingBars{StaticBars: clients.NewStaticBars(bars)}
+
+	a := NewApp(
+		WithCalendarProvider(published.New()),
+		WithLive(LiveConfig{Broker: b, Clock: clk}),
+		WithMarketClient(mkt),
+		WithUniverseClient(liveFakeUniverse{}),
+		WithConfigClient(liveFakeConfig{}),
+		WithTearsheetDir(t.TempDir()),
+	)
+	if err := a.AddWarmup("AAPL", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RegisterJob(job.Job{
+		Name: "noop", Time: job.Time(16, 0),
+		Handler: func(job.Context, time.Time) ([]order.Order, error) { return nil, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := a.RunContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v", err)
+	}
+
+	if !mkt.askedFor("AAPL", 5) {
+		t.Errorf("the live run did not warm up: %v", mkt.asked)
+	}
+}

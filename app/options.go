@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -95,6 +96,11 @@ type App struct {
 	// logFileErr is why the log file could not be opened. Run returns
 	// it: an Option cannot.
 	logFileErr error
+
+	// logCloser is the logger the App created itself, as opposed to
+	// one a caller supplied. Only a logger the App opened is closed
+	// when the run ends: a caller's logger is the caller's to close.
+	logCloser io.Closer
 
 	jobs   []job.Job
 	warmup []warmupEntry
@@ -228,6 +234,10 @@ func WithTearsheetStore(store tearsheet.Store) Option {
 // A path that cannot be opened fails the run rather than quietly
 // replacing the logger with one that discards everything: a caller that
 // asked for a log file gets the error instead of no logs.
+//
+// The App opened the file, so the App closes it when the run ends. A
+// logger the caller supplies through WithLogger is the caller's to
+// close, and is left open.
 func WithLogFile(path string) Option {
 	return func(a *App) {
 		l, err := logging.NewFileLogger(path)
@@ -235,7 +245,13 @@ func WithLogFile(path string) Option {
 			a.logFileErr = fmt.Errorf("app: log file: %w", err)
 			return
 		}
+		// A second WithLogFile replaces the first: the file the App
+		// opened for the first is released here, so it does not leak.
+		if a.logCloser != nil {
+			_ = a.logCloser.Close()
+		}
 		a.logger = l
+		a.logCloser = l
 	}
 }
 
@@ -357,6 +373,10 @@ func (a *App) Run() error {
 // A calendar provider that cannot answer is fatal: the run fails with
 // the provider's error rather than trading on an unconfirmed schedule.
 func (a *App) RunContext(ctx context.Context) (err error) {
+	// The log file the App opened is closed when the run ends, on the
+	// error path as well as the successful one.
+	defer a.closeLogger()
+
 	defer func() {
 		r := recover()
 		if r == nil {
@@ -391,4 +411,17 @@ func (a *App) RunContext(ctx context.Context) (err error) {
 		}
 	}
 	return err
+}
+
+// closeLogger closes the logger the App opened itself.
+//
+// A logger the caller supplied is the caller's to close, so it is left
+// alone: only the file the App opened is released here.
+func (a *App) closeLogger() {
+	if a.logCloser == nil {
+		return
+	}
+	c := a.logCloser
+	a.logCloser = nil
+	_ = c.Close()
 }

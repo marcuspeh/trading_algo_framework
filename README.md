@@ -452,14 +452,16 @@ Limit orders that do not trigger rest until they fill or are cancelled.
 ### Warmup
 
 `AddWarmup` prefetches history before the first Job runs, so the opening bar
-of the backtest is not spent on a cold fetch:
+of the run is not spent on a cold fetch:
 
 ```go
 a.AddWarmup("AAPL", 50)
 ```
 
 The warmup primes the same cache entry the first job reads, so it is not
-thrown away.
+thrown away. It runs in both modes: in live mode it asks for the history
+that ends at the session that has closed, which is the history the strategy
+reads.
 
 ### Configuration
 

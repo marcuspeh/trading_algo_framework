@@ -438,6 +438,18 @@ func (a *App) runLive(parent context.Context) error {
 		}
 	}
 
+	// The warmup prefetches the history each entry asks for and primes
+	// the Context's bar cache with it, so the first job does not pay
+	// for a cold fetch.
+	//
+	// The live clock is anchored to now, so the warmup asks for the
+	// history that ends at the session that has closed - the same
+	// history the strategy reads. It is a head start, not a different
+	// question.
+	if err := a.runWarmup(ctx); err != nil {
+		return fmt.Errorf("app: warmup: %w", err)
+	}
+
 	a.logger.Info("live start")
 	return engine.Run(parent, ctx)
 }
