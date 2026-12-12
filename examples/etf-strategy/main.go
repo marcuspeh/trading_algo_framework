@@ -14,8 +14,9 @@
 //   - the SMA200 is the stop loss as well: a long is closed when the
 //     close falls to it, a short when the close rises to it
 //   - a position is also closed when the crossover turns the other way
-//   - the position is sized at the whole portfolio, since it is the
-//     only one the universe holds
+//   - the position is sized at the whole portfolio, less a small cash
+//     buffer for the costs of the fill, since it is the only one the
+//     universe holds
 //
 // Everything the strategy reads comes from the market-data-service:
 // the daily bars and the exchange calendar. The service has to be
@@ -55,9 +56,14 @@ const (
 	slowPeriod = 200
 
 	// universeKey is what the strategy asks the universe client for.
-	// The fixed universe serves the same symbols for every ETF and
+	// The fixed universe serves the same symbol for every session and
 	// every date, so the key is only a name the strategy passes on.
 	universeKey = "QQQ"
+
+	// cashBuffer is the share of the portfolio kept in cash, so the
+	// slippage and the commission the fill adds on top of the price
+	// the position was sized at do not push the cash negative.
+	cashBuffer = 0.01
 )
 
 // tradedSymbols are the instruments the strategy trades. They are the
@@ -109,7 +115,7 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 	}
 
 	// The symbols to trade. The fixed universe answers with the same
-	// two on every session, so the strategy trades them for the whole
+	// one on every session, so the strategy trades it for the whole
 	// backtest.
 	syms, err := ctx.Constituents(universeKey)
 	if err != nil {
@@ -119,7 +125,7 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		return nil, nil
 	}
 
-	// The framework fetches the bars for both symbols at once, so the
+	// The framework fetches the bars for every symbol at once, so the
 	// ones it could not serve are simply the ones missing from the map.
 	bars, err := ctx.Bars(syms, slowPeriod)
 	if err != nil {
@@ -201,12 +207,12 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		opens = nil
 	}
 
-	// Each symbol gets an equal share of the portfolio, whatever the
-	// other one is doing. With one symbol in the universe that is the
-	// whole portfolio; a symbol the service could not serve keeps its
-	// share in cash.
+	// The symbol gets an equal share of the portfolio - with one symbol
+	// in the universe that is the whole portfolio - less the cash
+	// buffer. A symbol the service could not serve keeps its share in
+	// cash.
 	value := ctx.PortfolioValue()
-	budget := value / float64(len(syms))
+	budget := value * (1 - cashBuffer) / float64(len(syms))
 	cash := ctx.Cash()
 
 	// The last close of every name, which is the price the day's
@@ -219,8 +225,9 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 	orders := make([]order.Order, 0, len(closes)+len(opens))
 	orders = append(orders, closes...)
 
-	// The closes come first: a short's cover frees cash before the
-	// next entry is sized.
+	// The closes come first: a long's sale frees cash before the next
+	// entry is sized. A short's cover spends that cash, it does not
+	// free it.
 	for _, o := range closes {
 		cash += cashChange(o, priceOf)
 	}
@@ -241,8 +248,9 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		}
 		if side == order.Buy && qty*s.price > cash {
 			// The portfolio cannot fund the position at its equal
-			// share, so it is sized at what the cash can buy.
-			qty = math.Floor(cash / s.price)
+			// share, so it is sized at what the cash can buy - less
+			// the buffer, so the fill's costs still fit.
+			qty = math.Floor(cash * (1 - cashBuffer) / s.price)
 			if qty < 1 {
 				ctx.Logger().Warn("not enough cash to open",
 					"symbol", s.symbol,
@@ -316,9 +324,9 @@ func main() {
 	// symbol.
 	market := clients.NewMarket(md, cal).WithLogger(logging.NewTextLogger(os.Stdout))
 
-	// The universe is the two ETFs themselves. The framework asks the
-	// universe client for the symbols to trade on every session, and
-	// this one always answers with the same two.
+	// The universe is the ETF itself. The framework asks the universe
+	// client for the symbols to trade on every session, and this one
+	// always answers with the same one.
 	universe := clients.NewFixedUniverse(tradedSymbols)
 
 	cfg := config.NewMap(map[string]string{
@@ -355,8 +363,10 @@ func main() {
 	)
 
 	if err := a.RegisterJob(job.Job{
-		Name:    "rebalance",
-		Time:    job.Time(16, 0),
+		Name: "rebalance",
+		// At the close, so the job runs when the exchange does: 16:00
+		// on an ordinary day, 13:00 on an early-close day.
+		Time:    job.AtClose(),
 		Handler: rebalance,
 	}); err != nil {
 		fmt.Fprintln(os.Stderr, "register rebalance:", err)

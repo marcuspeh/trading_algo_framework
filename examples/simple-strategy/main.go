@@ -1,8 +1,8 @@
 // simple-strategy is a minimal example showing how a strategy uses
 // the trading-framework package.
 //
-// It registers two Jobs (refresh-universe at 09:00, rebalance at 16:00)
-// and runs a backtest from 1 January 2018 to 30 November 2026.
+// It registers two Jobs (refresh-universe at 09:00, rebalance at the
+// close) and runs a backtest from 1 January 2018 to 30 November 2026.
 //
 // Everything the strategy reads comes from the market-data-service: the
 // SPY's constituents, the daily bars and the exchange calendar. The
@@ -22,7 +22,8 @@
 //   - at most 10 positions are open at once; when more names want in
 //     than there are slots for them, the ones with the lowest
 //     volatility (the ATR as a percentage of the price) win them
-//   - every position is sized at an equal share of the portfolio
+//   - every position is sized at an equal share of the portfolio, less
+//     a small cash buffer for the costs of the fill
 //
 // Run from the repo root:
 //
@@ -66,6 +67,11 @@ const (
 	// maxPositions is the number of positions the strategy may hold at
 	// once. The config client can override it.
 	maxPositions = 10
+
+	// cashBuffer is the share of the portfolio kept in cash, so the
+	// slippage and the commission the fill adds on top of the price
+	// the position was sized at do not push the cash negative.
+	cashBuffer = 0.01
 )
 
 // setup is what the strategy knows about one symbol on one day.
@@ -253,8 +259,10 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		opened = nil
 	}
 
+	// Every position gets an equal share of the portfolio, less the
+	// cash buffer the fill's costs need.
 	value := ctx.PortfolioValue()
-	budget := value / float64(limit)
+	budget := value * (1 - cashBuffer) / float64(limit)
 	cash := ctx.Cash()
 
 	// The last close of every name, which is the price the day's
@@ -267,8 +275,9 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 	orders := make([]order.Order, 0, len(closes)+len(opened))
 	orders = append(orders, closes...)
 
-	// The closes come first: a short's cover frees cash before the
-	// next entry is sized.
+	// The closes come first: a long's sale frees cash before the next
+	// entry is sized. A short's cover spends that cash, it does not
+	// free it.
 	for _, o := range closes {
 		cash += cashChange(o, priceOf)
 	}
@@ -289,8 +298,9 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 		}
 		if side == order.Buy && qty*s.price > cash {
 			// The portfolio cannot fund the position at its equal
-			// share, so it is sized at what the cash can buy.
-			qty = math.Floor(cash / s.price)
+			// share, so it is sized at what the cash can buy - less
+			// the buffer, so the fill's costs still fit.
+			qty = math.Floor(cash * (1 - cashBuffer) / s.price)
 			if qty < 1 {
 				ctx.Logger().Warn("not enough cash to open",
 					"symbol", s.symbol,
@@ -455,8 +465,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := a.RegisterJob(job.Job{
-		Name:    "rebalance",
-		Time:    job.Time(16, 0),
+		Name: "rebalance",
+		// At the close, so the job runs when the exchange does: 16:00
+		// on an ordinary day, 13:00 on an early-close day.
+		Time:    job.AtClose(),
 		Handler: rebalance,
 	}); err != nil {
 		fmt.Fprintln(os.Stderr, "register rebalance:", err)
