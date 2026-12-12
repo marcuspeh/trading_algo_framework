@@ -39,13 +39,20 @@ func compactMoney(v float64, cur string) string {
 	}
 }
 
-// pct formats a fraction as a percentage.
+// pct formats a fraction as a percentage, with a dash when there is
+// nothing to show.
 func pct(v float64, digits int) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
 	return strconv.FormatFloat(v*100, 'f', digits, 64) + "%"
 }
 
 // signedPct formats a fraction as a percentage, with its sign.
 func signedPct(v float64, digits int) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
 	if v == 0 {
 		return strconv.FormatFloat(0, 'f', digits, 64) + "%"
 	}

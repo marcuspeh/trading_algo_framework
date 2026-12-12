@@ -142,6 +142,27 @@ func TestRender_DrawsASinglePointSeries(t *testing.T) {
 	}
 }
 
+// TestRender_SurvivesARunThatLostEverything checks a run that ended
+// with nothing left: the page must carry no number that cannot exist.
+func TestRender_SurvivesARunThatLostEverything(t *testing.T) {
+	r := NewRecorder()
+	r.OnEquity(day(1), 10_000)
+	r.OnEquity(day(2), 5_000)
+	r.OnEquity(day(3), 0)
+
+	var b strings.Builder
+	if err := Render(&b, r.Report(Meta{Mode: "backtest", Currency: "USD"})); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+
+	page := b.String()
+	for _, unwanted := range []string{"NaN", "Inf"} {
+		if strings.Contains(page, unwanted) {
+			t.Errorf("expected the page to carry no %q", unwanted)
+		}
+	}
+}
+
 func TestWriter_WritesTheFile(t *testing.T) {
 	dir := t.TempDir()
 	w := NewWriter(dir, func(day time.Time) string {

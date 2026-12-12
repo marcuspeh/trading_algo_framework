@@ -29,10 +29,23 @@ func computeMetrics(points, daily []Point, trades []Trade, fees float64, open in
 	// The annualised return is compounded over the days the run
 	// covered, so a run of a month is not annualised like a run of a
 	// year.
+	//
+	// A run that lost everything has a CAGR of -100%: there is nothing
+	// left to compound. A run that started without any equity, or one
+	// that covered no time at all, has no annualised return to report,
+	// so none is reported rather than one that cannot exist.
 	if len(daily) >= 2 {
 		days := daily[len(daily)-1].Time.Sub(daily[0].Time).Hours() / 24
-		if days > 0 {
-			m.CAGR = math.Pow(m.EndingValue/m.StartingValue, 365.25/days) - 1
+		switch {
+		case days > 0 && m.StartingValue > 0 && m.EndingValue > 0:
+			// A growth this steep can overrun the number itself; a
+			// figure that cannot be written down is not one to report.
+			if cagr := math.Pow(m.EndingValue/m.StartingValue, 365.25/days) - 1; !math.IsNaN(cagr) && !math.IsInf(cagr, 0) {
+				m.CAGR = cagr
+			}
+		case days > 0 && m.StartingValue > 0:
+			// The equity is gone: the run lost all of it.
+			m.CAGR = -1
 		}
 	}
 
@@ -230,8 +243,9 @@ func stdev(xs []float64, mean float64) float64 {
 	return math.Sqrt(sum / float64(len(xs)-1))
 }
 
-// downsideDeviation is the standard deviation of the returns below
-// zero. The upside does not count against it.
+// downsideDeviation is the semi-deviation of the returns: the root of
+// the mean of the squares of the returns that fall short of the mean.
+// The upside does not count against it.
 func downsideDeviation(xs []float64, mean float64) float64 {
 	if len(xs) == 0 {
 		return 0

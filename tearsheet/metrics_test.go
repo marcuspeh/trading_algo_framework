@@ -107,6 +107,119 @@ func TestMetrics_CAGRCompoundsOverTheRun(t *testing.T) {
 	}
 }
 
+// TestMetrics_CAGROnATotalLoss checks a run that ended with nothing
+// left: the annualised return is a total loss, not a number that does
+// not exist.
+func TestMetrics_CAGROnATotalLoss(t *testing.T) {
+	points := []Point{
+		{Time: day(1), Value: 10_000},
+		{Time: day(2), Value: 5_000},
+		{Time: day(3), Value: 0},
+	}
+
+	m := computeMetrics(points, dailyCloses(points), nil, 0, 0)
+	if math.IsNaN(m.CAGR) || math.IsInf(m.CAGR, 0) {
+		t.Fatalf("expected a finite CAGR, got %v", m.CAGR)
+	}
+	if m.CAGR != -1 {
+		t.Errorf("expected a CAGR of -1 for a total loss, got %v", m.CAGR)
+	}
+}
+
+// TestMetrics_CAGROnANegativeEquity checks a run that ended in the
+// red: the annualised return is a total loss, not a number that does
+// not exist.
+func TestMetrics_CAGROnANegativeEquity(t *testing.T) {
+	points := []Point{
+		{Time: day(1), Value: 10_000},
+		{Time: day(2), Value: -500},
+	}
+
+	m := computeMetrics(points, dailyCloses(points), nil, 0, 0)
+	if math.IsNaN(m.CAGR) || math.IsInf(m.CAGR, 0) {
+		t.Fatalf("expected a finite CAGR, got %v", m.CAGR)
+	}
+	if m.CAGR != -1 {
+		t.Errorf("expected a CAGR of -1 for a negative equity, got %v", m.CAGR)
+	}
+}
+
+// TestMetrics_CAGRWithNoStartingEquity checks a run that began without
+// any equity: there is nothing to compound, so there is no annualised
+// return to report.
+func TestMetrics_CAGRWithNoStartingEquity(t *testing.T) {
+	points := []Point{
+		{Time: day(1), Value: 0},
+		{Time: day(2), Value: 1_000},
+	}
+
+	m := computeMetrics(points, dailyCloses(points), nil, 0, 0)
+	if math.IsNaN(m.CAGR) || math.IsInf(m.CAGR, 0) {
+		t.Fatalf("expected a finite CAGR, got %v", m.CAGR)
+	}
+	if m.CAGR != 0 {
+		t.Errorf("expected a CAGR of 0 without any starting equity, got %v", m.CAGR)
+	}
+}
+
+// TestMetrics_CAGRWithNoTimeToCompound checks a run whose samples sit
+// on the same moment: the run covered no time, so it has no annualised
+// return.
+func TestMetrics_CAGRWithNoTimeToCompound(t *testing.T) {
+	start := time.Date(2025, 1, 1, 23, 0, 0, 0, time.UTC)
+	// The same moment, read a day later.
+	end := start.In(time.FixedZone("ahead", 3600))
+
+	points := []Point{
+		{Time: start, Value: 10_000},
+		{Time: end, Value: 12_000},
+	}
+
+	m := computeMetrics(points, dailyCloses(points), nil, 0, 0)
+	if math.IsNaN(m.CAGR) || math.IsInf(m.CAGR, 0) {
+		t.Fatalf("expected a finite CAGR, got %v", m.CAGR)
+	}
+	if m.CAGR != 0 {
+		t.Errorf("expected a CAGR of 0 for a run that covered no time, got %v", m.CAGR)
+	}
+}
+
+// TestMetrics_CAGRWithNegativeElapsedDays checks a run whose samples
+// run backwards: there is no time to compound, so there is no
+// annualised return.
+func TestMetrics_CAGRWithNegativeElapsedDays(t *testing.T) {
+	points := []Point{
+		{Time: day(3), Value: 10_000},
+		{Time: day(2), Value: 12_000},
+	}
+
+	m := computeMetrics(points, dailyCloses(points), nil, 0, 0)
+	if math.IsNaN(m.CAGR) || math.IsInf(m.CAGR, 0) {
+		t.Fatalf("expected a finite CAGR, got %v", m.CAGR)
+	}
+	if m.CAGR != 0 {
+		t.Errorf("expected a CAGR of 0 for a run that ran backwards, got %v", m.CAGR)
+	}
+}
+
+// TestMetrics_CAGRStaysFiniteOnAVeryShortRun checks a run that grew
+// over a couple of minutes: compounded over so short a time the
+// annualised return would overrun the number itself.
+func TestMetrics_CAGRStaysFiniteOnAVeryShortRun(t *testing.T) {
+	start := time.Date(2025, 1, 1, 23, 58, 0, 0, time.UTC)
+	end := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+
+	points := []Point{
+		{Time: start, Value: 10_000},
+		{Time: end, Value: 11_000},
+	}
+
+	m := computeMetrics(points, dailyCloses(points), nil, 0, 0)
+	if math.IsNaN(m.CAGR) || math.IsInf(m.CAGR, 0) {
+		t.Fatalf("expected a finite CAGR, got %v", m.CAGR)
+	}
+}
+
 func TestMonthlyReturns_CompoundsWithinAndAcrossMonths(t *testing.T) {
 	points := []Point{
 		{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Value: 10_000},
