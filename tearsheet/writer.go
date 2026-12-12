@@ -256,15 +256,23 @@ func (w *Writer) Flush() error {
 //
 // It is what the writer renders, and it is how a caller reads the run's
 // numbers without reading the file.
+//
+// The metadata passed in is the one the report carries. A metadata that
+// is not set at all falls back to the one the writer was given with
+// Meta.
 func (w *Writer) Report(meta Meta) Report {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.report()
+	if (meta == Meta{}) {
+		meta = w.meta
+	}
+	return w.report(meta)
 }
 
-// report builds the report. It is called with the lock held.
-func (w *Writer) report() Report {
-	rep := w.rec.Report(w.meta)
+// report builds the report for a metadata. It is called with the lock
+// held.
+func (w *Writer) report(meta Meta) Report {
+	rep := w.rec.Report(meta)
 	if len(rep.Equity) > 0 {
 		if rep.Meta.Start.IsZero() {
 			rep.Meta.Start = rep.Equity[0].Time
@@ -284,7 +292,7 @@ func (w *Writer) report() Report {
 //
 // It is called with the lock held.
 func (w *Writer) write(day time.Time) error {
-	rep := w.report()
+	rep := w.report(w.meta)
 
 	if err := os.MkdirAll(w.dir, 0o755); err != nil {
 		return fmt.Errorf("tearsheet: %w", err)

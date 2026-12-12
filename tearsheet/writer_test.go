@@ -54,6 +54,10 @@ func TestWriter_RestartLoadsTheHistoryBack(t *testing.T) {
 	if len(rep.Trades) != 0 {
 		t.Fatalf("trades=%d want 0", len(rep.Trades))
 	}
+	// The report carries the metadata it was given.
+	if rep.Meta.Mode != "live" {
+		t.Fatalf("mode=%q want %q", rep.Meta.Mode, "live")
+	}
 }
 
 // A restored run is matched the same way the run that recorded it was:
@@ -118,6 +122,28 @@ func TestWriter_HistoryIsPerStrategy(t *testing.T) {
 	rep := value.Report(tearsheet.Meta{Mode: "live"})
 	if len(rep.Equity) != 0 {
 		t.Fatalf("equity points=%d want 0", len(rep.Equity))
+	}
+}
+
+// The report carries the metadata it is given.
+//
+// A metadata that is not set at all falls back to the one the writer
+// was given with Meta.
+func TestWriter_ReportCarriesTheMeta(t *testing.T) {
+	w := tearsheet.NewWriter(t.TempDir(), func(time.Time) string { return "live.html" }, nil)
+	w.Meta(tearsheet.Meta{Mode: "live", Currency: "USD"})
+	w.OnEquity(time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), 10_000)
+
+	// The metadata passed in is the one the report carries.
+	rep := w.Report(tearsheet.Meta{Mode: "backtest", Currency: "EUR"})
+	if rep.Meta.Mode != "backtest" || rep.Meta.Currency != "EUR" {
+		t.Fatalf("meta=%+v want the meta that was passed in", rep.Meta)
+	}
+
+	// A metadata that is not set falls back to the writer's own.
+	rep = w.Report(tearsheet.Meta{})
+	if rep.Meta.Mode != "live" || rep.Meta.Currency != "USD" {
+		t.Fatalf("meta=%+v want the writer's own meta", rep.Meta)
 	}
 }
 
