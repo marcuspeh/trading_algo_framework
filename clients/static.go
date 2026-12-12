@@ -140,6 +140,11 @@ func NewStaticConstituents(data map[string]map[string][]string) *StaticConstitue
 }
 
 // Constituents returns the most recent universe whose date is <= asOf.
+//
+// Snapshot dates are calendar dates, so they are compared against
+// asOf's own calendar date rather than against an instant: a snapshot
+// dated the same day as asOf is served even when asOf carries a UTC
+// offset.
 func (s *StaticConstituents) Constituents(_ context.Context, etfSym string, asOf time.Time) ([]string, error) {
 	if etfSym == "" {
 		return nil, fmt.Errorf("static-constituents: etf required")
@@ -148,13 +153,13 @@ func (s *StaticConstituents) Constituents(_ context.Context, etfSym string, asOf
 	if !ok {
 		return nil, job.ErrNotFound
 	}
+	asOfDate := asOf.Format("2006-01-02")
 	var bestDate string
 	for d := range byDate {
-		parsed, err := time.Parse("2006-01-02", d)
-		if err != nil {
+		if _, err := time.Parse("2006-01-02", d); err != nil {
 			continue
 		}
-		if parsed.After(asOf) {
+		if d > asOfDate {
 			continue
 		}
 		if bestDate == "" || d > bestDate {
