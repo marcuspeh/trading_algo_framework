@@ -43,6 +43,17 @@ type Engine struct {
 	// been evaluated against.
 	lastSession time.Time
 
+	// lastAnchor is the session of the last slot the run processed.
+	lastAnchor time.Time
+
+	// marked holds the symbols the last mark pass marked, so a
+	// position that is already marked is not marked again.
+	//
+	// It holds what that pass marked and nothing else: a symbol that
+	// is not open any more is not in it, so a position opened after
+	// the pass is marked by the next one.
+	marked map[string]bool
+
 	start time.Time
 	end   time.Time
 }
@@ -140,6 +151,7 @@ func New(cfg Config) (*Engine, error) {
 		session:      session,
 		broker:       cfg.Broker,
 		observer:     cfg.Observer,
+		marked:       map[string]bool{},
 	}
 	// The scheduler resolves close-relative slots against the same
 	// session the engine does.
@@ -200,6 +212,7 @@ func (e *Engine) Run(parent context.Context, jc job.Context) error {
 			// job at the close therefore sees the fills that session
 			// produced.
 			anchor := e.anchor(at)
+			e.lastAnchor = anchor
 			e.advanceSessions(anchor)
 
 			e.markToMarket(parent, anchor)
@@ -212,6 +225,12 @@ func (e *Engine) Run(parent context.Context, jc job.Context) error {
 			e.observeEquity(at)
 		}
 	}
+
+	// A job may open a position in the run's last slot. The pass that
+	// marks the positions ran before the job did, so the position it
+	// opened has no mark: one last pass marks it at the session's
+	// close, which is the best price there is for it.
+	e.markUnmarked(parent, e.lastAnchor)
 	return nil
 }
 
@@ -307,7 +326,32 @@ func (e *Engine) nextSession(after time.Time) time.Time {
 // does not leave every other position at yesterday's mark: a stale mark
 // silently understates the portfolio value for the rest of the day.
 func (e *Engine) markToMarket(ctx context.Context, date time.Time) {
+	// The set is this pass's: it starts empty, so it holds the
+	// symbols that are open now and no others.
+	e.marked = map[string]bool{}
+	e.markPositions(ctx, date, e.portfolio.Positions())
+}
+
+// markUnmarked values the open positions that the last mark pass did
+// not cover, at the session's close.
+//
+// A position opened in the run's last slot is one of them: the pass
+// that marks the positions ran before the job opened it. The session's
+// close is the best price there is for it, and it is the price the
+// position was opened at.
+func (e *Engine) markUnmarked(ctx context.Context, date time.Time) {
 	positions := e.portfolio.Positions()
+	unmarked := make([]order.Position, 0, len(positions))
+	for _, pos := range positions {
+		if !e.marked[pos.Symbol] {
+			unmarked = append(unmarked, pos)
+		}
+	}
+	e.markPositions(ctx, date, unmarked)
+}
+
+// markPositions values the given positions at the session's close.
+func (e *Engine) markPositions(ctx context.Context, date time.Time, positions []order.Position) {
 	if len(positions) == 0 {
 		return
 	}
@@ -337,6 +381,7 @@ func (e *Engine) markToMarket(ctx context.Context, date time.Time) {
 		}
 		e.portfolio.MarkPrice(pos.Symbol, series[len(series)-1].Close)
 		e.observeMark(pos.Symbol, series[len(series)-1].Close)
+		e.marked[pos.Symbol] = true
 	}
 }
 
