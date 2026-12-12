@@ -118,6 +118,30 @@ func TestRender_WritesTheOpenPositions(t *testing.T) {
 	}
 }
 
+// TestRender_DrawsASinglePointSeries checks that a run with one sample
+// still draws a valid chart: the axis has one place to label, and no
+// coordinate comes out as NaN.
+func TestRender_DrawsASinglePointSeries(t *testing.T) {
+	r := NewRecorder()
+	r.OnEquity(day(1), 10_000)
+
+	var b strings.Builder
+	if err := Render(&b, r.Report(Meta{Mode: "backtest", Currency: "USD"})); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+
+	page := b.String()
+	if strings.Contains(page, "NaN") {
+		t.Error("expected the page to carry no NaN coordinate")
+	}
+	if strings.Contains(page, `x="NaN"`) {
+		t.Error("expected no tick label to be placed at NaN")
+	}
+	if !strings.Contains(page, day(1).Format("2006-01-02")) {
+		t.Error("expected the page to carry the date of the single sample")
+	}
+}
+
 func TestWriter_WritesTheFile(t *testing.T) {
 	dir := t.TempDir()
 	w := NewWriter(dir, func(day time.Time) string {

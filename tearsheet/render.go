@@ -495,19 +495,26 @@ func axisLabels(b *strings.Builder, points []Point, left, right, bottom float64)
 	}
 	n := len(points)
 	marks := []int{0, n / 2, n - 1}
-	if n < 3 {
+	switch {
+	case n == 1:
+		// One sample has one date and one place on the axis, so it
+		// is labelled once.
+		marks = []int{0}
+	case n < 3:
 		marks = []int{0, n - 1}
 	}
+	// The labels sit where the curve's points sit.
+	xs := linspace(left, right, n)
 	for _, i := range marks {
 		if i < 0 || i >= n {
 			continue
 		}
-		x := left + (right-left)*float64(i)/float64(n-1)
+		x := xs[i]
 		anchor := "middle"
-		if i == 0 {
+		switch {
+		case i == 0:
 			anchor = "start"
-		}
-		if i == n-1 {
+		case i == n-1:
 			anchor = "end"
 		}
 		b.WriteString(fmt.Sprintf(`<text class="tick" x="%.2f" y="%.2f" text-anchor="%s">%s</text>`,
