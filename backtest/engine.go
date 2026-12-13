@@ -308,15 +308,12 @@ func (e *Engine) advanceSessions(to time.Time) {
 }
 
 // nextSession returns the trading day after the given one.
+//
+// It uses the engine's own trading-day predicate, so a strategy that
+// trades on its own schedule - monthly or quarterly - advances to the
+// sessions it actually trades on.
 func (e *Engine) nextSession(after time.Time) time.Time {
-	candidate := after.AddDate(0, 0, 1)
-	for i := 0; i < 14; i++ {
-		if e.isTradingDay(candidate) {
-			return candidate
-		}
-		candidate = candidate.AddDate(0, 0, 1)
-	}
-	return candidate
+	return calendar.NextTradingDay(e.isTradingDay, after)
 }
 
 // markToMarket values every open position at the session's close.

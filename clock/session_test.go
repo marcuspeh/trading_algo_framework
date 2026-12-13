@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marcuspeh/trading-framework/calendar"
 	"github.com/marcuspeh/trading-framework/calendar/published"
 	"github.com/marcuspeh/trading-framework/clock"
 )
@@ -130,4 +131,24 @@ func TestSession_NeedsACalendar(t *testing.T) {
 		}
 	}()
 	clock.NewSession(clock.NewBacktest(day(2024, time.January, 2)), nil)
+}
+
+// A strategy that trades on its own schedule - once a month - leaves
+// gaps a fortnight cannot cross, so the session has to look further to
+// find the next and the previous session.
+func TestSession_SparseCalendar(t *testing.T) {
+	monthly := func(d time.Time) bool { return d.Day() == 1 }
+	provider := calendar.WithTradingDayFunc(
+		calendar.WithSessionFallback(published.New()), monthly)
+	s := clock.NewSession(clock.NewBacktest(day(2024, time.January, 1)), provider)
+
+	if got := s.NextTradingDay(day(2024, time.January, 1)); !got.Equal(day(2024, time.February, 1)) {
+		t.Errorf("NextTradingDay=%v want 2024-02-01", got)
+	}
+	if got := s.PreviousTradingDay(day(2024, time.February, 1)); !got.Equal(day(2024, time.January, 1)) {
+		t.Errorf("PreviousTradingDay=%v want 2024-01-01", got)
+	}
+	if got := s.Anchor(at(2024, time.February, 20, 12, 0)); !got.Equal(day(2024, time.February, 1)) {
+		t.Errorf("Anchor=%v want 2024-02-01", got)
+	}
 }

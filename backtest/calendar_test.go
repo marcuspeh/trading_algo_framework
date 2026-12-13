@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/marcuspeh/trading-framework/backtest"
+	"github.com/marcuspeh/trading-framework/calendar"
 	"github.com/marcuspeh/trading-framework/calendar/published"
 	"github.com/marcuspeh/trading-framework/execution"
 	"github.com/marcuspeh/trading-framework/job"
@@ -164,5 +165,66 @@ func TestEngine_CalendarOnlyResolvesAnEarlyClose(t *testing.T) {
 	}
 	if fired[0].Hour() != 13 || fired[0].Minute() != 0 {
 		t.Errorf("fired at %v want 13:00 on an early-close day", fired[0])
+	}
+}
+
+// recordingBroker records the sessions the engine advances the broker to.
+type recordingBroker struct {
+	sessions []time.Time
+}
+
+// AdvanceSession records the session.
+func (b *recordingBroker) AdvanceSession(session time.Time) {
+	b.sessions = append(b.sessions, session)
+}
+
+// A strategy that trades once a month leaves gaps a fortnight cannot
+// cross, so the engine has to advance the broker's sessions across the
+// month boundary - not to a day the strategy never trades on.
+func TestEngine_AdvancesSessionsAcrossMonthBoundaries(t *testing.T) {
+	monthly := func(d time.Time) bool { return d.Day() == 15 }
+	provider := calendar.WithTradingDayFunc(
+		calendar.WithSessionFallback(published.New()), monthly)
+
+	broker := &recordingBroker{}
+	e, err := backtest.New(backtest.Config{
+		Start:     time.Date(2024, 1, 15, 0, 0, 0, 0, time.UTC),
+		End:       time.Date(2024, 4, 30, 0, 0, 0, 0, time.UTC),
+		Calendar:  provider,
+		Market:    emptyMarket{},
+		Portfolio: portfolio.NewBacktest(10_000),
+		Executor:  execution.NewBroker(nil),
+		Risk:      risk.NewBasic(),
+		Logger:    nopLogger{},
+		Broker:    broker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RegisterJob(job.Job{
+		Name: "demo",
+		Time: job.Time(16, 0),
+		Handler: func(job.Context, time.Time) ([]order.Order, error) {
+			return nil, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, s := range broker.sessions {
+		got = append(got, s.Format("2006-01-02"))
+	}
+	want := []string{"2024-01-15", "2024-02-15", "2024-03-15", "2024-04-15"}
+	if len(got) != len(want) {
+		t.Fatalf("advanced to %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("advanced to %v want %v", got, want)
+		}
 	}
 }

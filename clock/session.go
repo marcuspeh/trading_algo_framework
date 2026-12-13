@@ -62,29 +62,29 @@ func (s *Session) IsTradingDay(date time.Time) bool {
 // date.
 //
 // It uses the session's own trading-day predicate, so a strategy that
-// runs on a different exchange's days gets those days.
+// runs on a different exchange's days gets those days. A strategy that
+// trades less often than every day - monthly or quarterly - is found
+// as well: the search looks a year ahead.
+//
+// If the predicate names no trading day in that year the returned date
+// is the last one the search looked at, which is not a trading day.
+// That is a calendar that cannot answer, not a schedule to trade on.
 func (s *Session) NextTradingDay(date time.Time) time.Time {
-	candidate := date.AddDate(0, 0, 1)
-	for i := 0; i < 14; i++ {
-		if s.tradingDay(candidate) {
-			return candidate
-		}
-		candidate = candidate.AddDate(0, 0, 1)
-	}
-	return candidate
+	return calendar.NextTradingDay(s.tradingDay, date)
 }
 
 // PreviousTradingDay returns the most recent trading day strictly
 // before the given date.
+//
+// It uses the session's own trading-day predicate, so a strategy that
+// runs on a different exchange's days gets those days. A strategy that
+// trades less often than every day - monthly or quarterly - is found
+// as well: the search looks a year back.
+//
+// If the predicate names no trading day in that year the returned date
+// is the last one the search looked at, which is not a trading day.
 func (s *Session) PreviousTradingDay(date time.Time) time.Time {
-	candidate := date.AddDate(0, 0, -1)
-	for i := 0; i < 14; i++ {
-		if s.tradingDay(candidate) {
-			return candidate
-		}
-		candidate = candidate.AddDate(0, 0, -1)
-	}
-	return candidate
+	return calendar.PreviousTradingDay(s.tradingDay, date)
 }
 
 // Open returns the open of the session on the given date.
@@ -107,16 +107,19 @@ func (s *Session) Close(date time.Time) time.Time {
 // The anchor is the framework's answer to lookahead. Market data,
 // fills and mark-to-market all resolve their date through it, so they
 // can never disagree about which session a timestamp belongs to.
+//
+// The search reaches back a year, so a calendar that trades less often
+// than every day - a monthly or quarterly one - is resolved as well. If
+// no session closed within that year the anchor is not a session: the
+// calendar cannot answer.
 func (s *Session) Anchor(now time.Time) time.Time {
 	d := calendarStartOfDay(now)
-	for i := 0; i < 14; i++ {
-		if s.tradingDay(d) && !s.closeFn(d).After(now) {
-			return d
-		}
-		d = s.PreviousTradingDay(d)
+	if s.tradingDay(d) && !s.closeFn(d).After(now) {
+		return d
 	}
-	// Unreachable: the NYSE never closes for more than a week.
-	return d
+	// Today's session has not closed yet, or today is not a session:
+	// the anchor is the session before it.
+	return s.PreviousTradingDay(d)
 }
 
 // calendarStartOfDay returns midnight of the given date in the NYSE
