@@ -39,13 +39,13 @@ func TestBroker_RecordsABracketsParent(t *testing.T) {
 	reg := fills.NewRegistry()
 	exec := execution.NewBroker(&fakeBroker{}).WithFills(reg)
 
-	tp, sl := 120.0, 90.0
+	limit, tp, sl := 120.0, 130.0, 90.0
 	if _, err := exec.Submit(context.Background(), order.Order{
 		Symbol:     "AAPL",
 		Side:       order.Buy,
 		Quantity:   10,
 		Type:       order.Limit,
-		Limit:      &tp,
+		Limit:      &limit,
 		TakeProfit: &tp,
 		StopLoss:   &sl,
 	}); err != nil {

@@ -51,6 +51,11 @@ type App struct {
 	logger    job.Logger
 	calendar  calendar.Provider
 
+	// calendarBase is the provider the App was built with, before any
+	// trading-day or close overrides are layered on in resolve(). It is
+	// kept so a second resolve does not wrap the overrides twice.
+	calendarBase calendar.Provider
+
 	// tradingDay is the effective trading-day predicate, derived from
 	// the calendar in resolve(). tradingDayOverride and
 	// marketCloseOverride are the strategy's replacements for the
@@ -151,7 +156,10 @@ func WithMarketCloseFunc(fn func(date time.Time) time.Time) Option {
 // WithTradingDayFunc and WithMarketCloseFunc win over the provider, so
 // a strategy that overrides one of them keeps its override.
 func WithCalendarProvider(p calendar.Provider) Option {
-	return func(a *App) { a.calendar = p }
+	return func(a *App) {
+		a.calendar = p
+		a.calendarBase = p
+	}
 }
 func WithMarketClient(m MarketClient) Option      { return func(a *App) { a.market = m } }
 func WithUniverseClient(u universe.Client) Option { return func(a *App) { a.universe = u } }

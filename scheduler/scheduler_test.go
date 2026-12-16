@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marcuspeh/trading-framework/calendar/published"
 	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/job"
 	"github.com/marcuspeh/trading-framework/order"
@@ -79,6 +80,54 @@ func TestBacktest_ValidateRejectsBadJob(t *testing.T) {
 	s := scheduler.NewBacktest(nil)
 	if err := s.Register(job.Job{Name: ""}); err == nil {
 		t.Fatal("expected validation error")
+	}
+}
+
+// Two slots in the same minute are still distinct: a job scheduled at
+// the close must not fire at a slot 30 seconds later, or vice versa.
+func TestBacktest_SubMinuteSlotsFireOnlyAtTheirOwnTime(t *testing.T) {
+	day := time.Date(2024, 1, 2, 0, 0, 0, 0, clock.NYSE)
+	clk := clock.NewBacktest(day)
+	sess := clock.NewSession(clk, published.New())
+	s := scheduler.NewBacktest(nil)
+	s.SetSession(sess)
+
+	var fired []string
+	add := func(name string, slot job.Slot) {
+		err := s.Register(job.Job{
+			Name: name,
+			Time: slot,
+			Handler: func(_ job.Context, _ time.Time) ([]order.Order, error) {
+				fired = append(fired, name)
+				return nil, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("at-close", job.AtClose())
+	add("after-close", job.AfterClose(30*time.Second))
+
+	handler := func(_ context.Context, _ scheduler.JobContext, _ job.Job, _ time.Time, _ []order.Order) error {
+		return nil
+	}
+
+	atClose := job.AtClose().Resolve(day, sess)
+	if err := s.FireAt(context.Background(), nil, handler, atClose); err != nil {
+		t.Fatal(err)
+	}
+	if len(fired) != 1 || fired[0] != "at-close" {
+		t.Fatalf("fired=%v at the close, want [at-close]", fired)
+	}
+
+	fired = nil
+	afterClose := job.AfterClose(30*time.Second).Resolve(day, sess)
+	if err := s.FireAt(context.Background(), nil, handler, afterClose); err != nil {
+		t.Fatal(err)
+	}
+	if len(fired) != 1 || fired[0] != "after-close" {
+		t.Fatalf("fired=%v at close+30s, want [after-close]", fired)
 	}
 }
 

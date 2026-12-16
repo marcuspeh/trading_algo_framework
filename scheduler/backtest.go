@@ -149,9 +149,11 @@ func (s *Backtest) JobsAt(at time.Time) []job.Job {
 }
 
 // sameTimeOfDay reports whether two times carry the same wall-clock
-// hour and minute.
+// time of day, down to the nanosecond.
 func sameTimeOfDay(a, b time.Time) bool {
-	return a.Hour() == b.Hour() && a.Minute() == b.Minute()
+	ah, am, as := a.Clock()
+	bh, bm, bs := b.Clock()
+	return ah == bh && am == bm && as == bs && a.Nanosecond() == b.Nanosecond()
 }
 
 func (s *Backtest) fire(ctx context.Context, jc JobContext, h Handler, j job.Job, at time.Time) error {

@@ -125,7 +125,7 @@ func (w *Writer) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(evts.Equity) == 0 && len(evts.Fills) == 0 {
+	if len(evts.Equity) == 0 && len(evts.Fills) == 0 && run == (Run{}) {
 		return nil
 	}
 

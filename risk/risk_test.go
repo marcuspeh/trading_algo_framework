@@ -156,6 +156,89 @@ func TestBasic_ProtectiveOrderNeedsBothLegs(t *testing.T) {
 	}
 }
 
+// A bracket's protective legs have to be real prices on the right side
+// of the entry: a stop above the entry can never protect a long, and a
+// non-positive leg would be dropped on the way to the broker.
+func TestBasic_ProtectiveLegsMustBracketTheLimitPrice(t *testing.T) {
+	limit := 186.0
+	tp := 190.0
+	sl := 180.0
+	badTP := 180.0
+	badSL := 200.0
+	zero := 0.0
+	neg := -5.0
+
+	cases := []struct {
+		name  string
+		order order.Order
+		ok    bool
+	}{
+		{
+			name: "buy bracket with legs on the right sides",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &tp, StopLoss: &sl},
+			ok: true,
+		},
+		{
+			name: "sell bracket with legs on the right sides",
+			order: order.Order{Symbol: "AAPL", Side: order.Sell, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &sl, StopLoss: &tp},
+			ok: true,
+		},
+		{
+			name: "zero take-profit",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &zero, StopLoss: &sl},
+		},
+		{
+			name: "negative stop-loss",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &tp, StopLoss: &neg},
+		},
+		{
+			name: "buy take-profit below the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &badTP, StopLoss: &badTP},
+		},
+		{
+			name: "buy stop-loss above the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &badSL, StopLoss: &badSL},
+		},
+		{
+			name: "sell take-profit above the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Sell, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &badSL, StopLoss: &badSL},
+		},
+		{
+			name: "sell stop-loss below the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Sell, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &badTP, StopLoss: &badTP},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kept, err := risk.NewBasic().Validate(nil, []order.Order{tc.order})
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if len(kept) != 1 {
+					t.Fatalf("kept=%d want 1", len(kept))
+				}
+				return
+			}
+			if len(kept) != 0 {
+				t.Fatalf("kept=%d want 0", len(kept))
+			}
+			if len(risk.Rejected(err)) != 1 {
+				t.Fatalf("expected one rejection, got %v", err)
+			}
+		})
+	}
+}
+
 // The broker takes whole shares, so a fractional quantity is rejected
 // here rather than refused later at submission.
 func TestBasic_RejectsFractionalQuantity(t *testing.T) {

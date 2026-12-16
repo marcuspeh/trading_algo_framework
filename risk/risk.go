@@ -102,6 +102,10 @@ func (b *Basic) Validate(_ job.Context, orders []order.Order) ([]order.Order, er
 			rejected = append(rejected, Reason{Order: o, Reason: "protective orders require both a take-profit and a stop-loss"})
 		case (o.TakeProfit != nil || o.StopLoss != nil) && (o.Type != order.Limit || o.Limit == nil):
 			rejected = append(rejected, Reason{Order: o, Reason: "protective legs require a limit order with a price"})
+		case o.IsBracket() && (*o.TakeProfit <= 0 || *o.StopLoss <= 0):
+			rejected = append(rejected, Reason{Order: o, Reason: "protective legs require positive prices"})
+		case o.IsBracket() && !legsBracketLimit(o):
+			rejected = append(rejected, Reason{Order: o, Reason: "take-profit must be beyond the limit price and stop-loss on the other side"})
 		default:
 			kept = append(kept, o)
 		}
@@ -111,4 +115,14 @@ func (b *Basic) Validate(_ job.Context, orders []order.Order) ([]order.Order, er
 		return kept, nil
 	}
 	return kept, rejected
+}
+
+// legsBracketLimit reports whether a bracket's legs sit on the right
+// sides of its entry price for the order's side.
+func legsBracketLimit(o order.Order) bool {
+	limit := *o.Limit
+	if o.Side == order.Buy {
+		return *o.TakeProfit > limit && *o.StopLoss < limit
+	}
+	return *o.TakeProfit < limit && *o.StopLoss > limit
 }

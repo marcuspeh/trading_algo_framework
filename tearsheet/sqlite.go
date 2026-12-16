@@ -194,7 +194,10 @@ func (s *SQLiteStore) write(ctx context.Context, key string, run Run, evts Event
 // sample taken after the close belongs to the day it was taken on, and
 // not to the day it happens to fall on in UTC.
 func parseAt(at string) time.Time {
-	t, _ := time.Parse(time.RFC3339Nano, at)
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil || t.IsZero() {
+		return time.Time{}
+	}
 	return t.In(clock.NYSE)
 }
 

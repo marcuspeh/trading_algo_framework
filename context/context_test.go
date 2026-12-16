@@ -502,6 +502,52 @@ func TestContext_BarsLeavesOutASymbolWithNoBarForTheSession(t *testing.T) {
 	}
 }
 
+// A short history that ends before the session must not be cached under
+// the session: a later, smaller lookback would otherwise be served the
+// stale bars as if they were the session's own.
+func TestContext_BarsShortHistoryEndingBeforeTheSessionIsNotCached(t *testing.T) {
+	// 17:00 ET on Thursday 2024-01-11 - after the close, so the anchor
+	// is 2024-01-11. The symbol only has bars through 2024-01-10.
+	now := time.Date(2024, 1, 11, 17, 0, 0, 0, clock.NYSE)
+	mkt := &batchMarket{bars: map[string][]order.Bar{
+		"AAPL": {
+			{Timestamp: time.Date(2024, 1, 8, 0, 0, 0, 0, clock.NYSE), Close: 1},
+			{Timestamp: time.Date(2024, 1, 9, 0, 0, 0, 0, clock.NYSE), Close: 2},
+			{Timestamp: time.Date(2024, 1, 10, 0, 0, 0, 0, clock.NYSE), Close: 3},
+		},
+	}}
+	c, err := tfcontext.New(tfcontext.Options{
+		Calendar:  published.New(),
+		Clock:     &backtestClock{t: now},
+		Portfolio: fakePortfolio{},
+		Market:    mkt,
+		Universe:  &fakeUniverse{},
+		Config:    fakeConfig{},
+		Logger:    nopLogger{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := c.Bars([]string{"AAPL"}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["AAPL"]; ok {
+		t.Fatal("a short history should be left out of the map")
+	}
+
+	// The smaller lookback must not be served the stale bars cached by
+	// the first call.
+	got, err = c.Bars([]string{"AAPL"}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["AAPL"]; ok {
+		t.Fatalf("stale bars were served for the session: %+v", got["AAPL"])
+	}
+}
+
 // The symbols are asked for in one batch request, so a strategy that
 // reads a whole universe pays for one round trip rather than one per
 // name.

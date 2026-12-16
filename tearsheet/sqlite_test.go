@@ -94,6 +94,38 @@ func TestSQLiteStore_SaveReplaces(t *testing.T) {
 	}
 }
 
+// A live run has no bounds. Saving its zero start and end and loading
+// them back must leave them zero, not shift them into year 0.
+func TestSQLiteStore_ZeroRunBoundsStayZero(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	key := "momentum/live"
+	run := tearsheet.Run{Strategy: "momentum", Mode: "live"}
+	evts := tearsheet.Events{Equity: []tearsheet.Point{
+		{Time: time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), Value: 10_000},
+	}}
+
+	if err := store.Save(ctx, key, run, evts); err != nil {
+		t.Fatal(err)
+	}
+
+	got, _, err := store.Load(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Start.IsZero() || !got.End.IsZero() {
+		t.Fatalf("run bounds=%v..%v want zero times", got.Start, got.End)
+	}
+
+	runs, err := store.Runs(ctx, "momentum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || !runs[0].Start.IsZero() || !runs[0].End.IsZero() {
+		t.Fatalf("runs=%+v want zero bounds", runs)
+	}
+}
+
 // A key that was never saved is empty, not an error.
 func TestSQLiteStore_LoadUnknownKey(t *testing.T) {
 	store := newStore(t)

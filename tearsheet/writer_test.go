@@ -12,6 +12,39 @@ import (
 	"github.com/marcuspeh/trading-framework/tearsheet"
 )
 
+// A run stored with no events still carries its bounds back on load.
+func TestWriter_LoadRestoresRunBoundsWithoutEvents(t *testing.T) {
+	dir := t.TempDir()
+	store := newStore(t)
+	ctx := context.Background()
+	key := "momentum/live"
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+	if err := store.Save(ctx, key, tearsheet.Run{
+		Strategy: "momentum", Mode: "live", Start: start,
+	}, tearsheet.Events{}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := tearsheet.NewWriter(dir, func(time.Time) string { return "live.html" }, nil).
+		WithStore(store, key, tearsheet.Run{Strategy: "momentum", Mode: "live"})
+	if err := w.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.OnEquity(time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), 10_000)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	run, _, err := store.Load(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !run.Start.Equal(start) {
+		t.Fatalf("run.Start=%v want %v", run.Start, start)
+	}
+}
+
 // A writer that restarts finds its history back.
 //
 // This is what a live service does when it is restarted: the second

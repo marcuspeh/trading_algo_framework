@@ -78,13 +78,24 @@ func (e *Broker) Submit(ctx context.Context, o order.Order) (order.Result, error
 		OutsideRth:    o.OutsideRTH,
 	}
 
-	key := idempotencyKey(o)
+	key, err := idempotencyKey(o)
+	if err != nil {
+		return order.Result{}, err
+	}
 
 	switch {
 	case o.IsBracket():
 		if o.Type != order.Limit || o.Limit == nil || *o.Limit <= 0 {
 			return order.Result{}, fmt.Errorf(
 				"executor: a bracket order requires a positive limit price")
+		}
+		if *o.TakeProfit <= 0 || *o.StopLoss <= 0 {
+			return order.Result{}, fmt.Errorf(
+				"executor: protective legs require positive prices")
+		}
+		if !bracketLegsValid(o) {
+			return order.Result{}, fmt.Errorf(
+				"executor: a bracket's take-profit and stop-loss must bracket the limit price")
 		}
 		res, err := e.client.PlaceBracketOrder(ctx, broker.BracketOrderRequest{
 			OrderRequest: base,
@@ -222,6 +233,19 @@ func (e *Broker) Update(ctx context.Context, orderID string, limit float64) erro
 	}
 	_, err = e.client.UpdateOrder(ctx, id, broker.UpdateOrderRequest{LmtPrice: &limit})
 	return err
+}
+
+// bracketLegsValid reports whether a bracket's legs sit on the right
+// sides of its entry price for the order's side.
+func bracketLegsValid(o order.Order) bool {
+	if o.Limit == nil || o.TakeProfit == nil || o.StopLoss == nil {
+		return false
+	}
+	limit := *o.Limit
+	if o.Side == order.Buy {
+		return *o.TakeProfit > limit && *o.StopLoss < limit
+	}
+	return *o.TakeProfit < limit && *o.StopLoss > limit
 }
 
 // toFrameworkPosition maps a broker position to the framework's.

@@ -50,6 +50,28 @@ func TestNewApp_NoConfigErrors(t *testing.T) {
 	}
 }
 
+// Configuring both modes is a mistake rather than a preference: the
+// run must not silently pick backtest.
+func TestApp_RejectsBothBacktestAndLive(t *testing.T) {
+	a := app.NewApp(
+		app.WithCalendarProvider(published.New()),
+		app.WithBacktest(app.BacktestConfig{
+			Start:        time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC),
+			End:          time.Date(2024, 1, 4, 0, 0, 0, 0, time.UTC),
+			StartingCash: 10_000,
+			BarSource:    fakeBars{},
+		}),
+		app.WithLive(app.LiveConfig{}),
+		app.WithMarketClient(fakeMarket{}),
+		app.WithUniverseClient(fakeUniverse{}),
+		app.WithConfigClient(fakeConfig{}),
+		app.WithTearsheetDir(t.TempDir()),
+	)
+	if err := a.Run(); err == nil || !strings.Contains(err.Error(), "both") {
+		t.Fatalf("err=%v want an error for configuring both modes", err)
+	}
+}
+
 func TestApp_BacktestEndToEnd(t *testing.T) {
 	a := app.NewApp(
 		app.WithCalendarProvider(published.New()),

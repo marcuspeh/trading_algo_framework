@@ -120,6 +120,80 @@ func TestLiveExecutor_BracketWithoutLimitIsRejected(t *testing.T) {
 	}
 }
 
+// The executor refuses a bracket whose legs are non-positive or on the
+// wrong side of its entry price, rather than sending it to the broker.
+func TestLiveExecutor_RejectsInvalidProtectiveLegs(t *testing.T) {
+	limit, tp, sl := 186.0, 190.0, 180.0
+	zero, neg, above, below := 0.0, -5.0, 200.0, 170.0
+
+	cases := []struct {
+		name  string
+		order order.Order
+	}{
+		{
+			name: "zero take-profit",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &zero, StopLoss: &sl},
+		},
+		{
+			name: "negative stop-loss",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &tp, StopLoss: &neg},
+		},
+		{
+			name: "buy take-profit below the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &below, StopLoss: &sl},
+		},
+		{
+			name: "buy stop-loss above the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &tp, StopLoss: &above},
+		},
+		{
+			name: "sell take-profit above the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Sell, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &above, StopLoss: &above},
+		},
+		{
+			name: "sell stop-loss below the limit",
+			order: order.Order{Symbol: "AAPL", Side: order.Sell, Quantity: 10, Type: order.Limit,
+				Limit: &limit, TakeProfit: &below, StopLoss: &below},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &fakeBroker{}
+			exec := execution.NewBroker(b)
+			if _, err := exec.Submit(context.Background(), tc.order); err == nil {
+				t.Fatal("expected an error for invalid protective legs")
+			}
+			if len(b.bracketOrders) != 0 {
+				t.Fatalf("the broker was called with %d bracket orders", len(b.bracketOrders))
+			}
+		})
+	}
+}
+
+// A sell bracket is valid when its take-profit is below the entry and
+// its stop-loss above it.
+func TestLiveExecutor_SellBracketOrder(t *testing.T) {
+	b := &fakeBroker{}
+	exec := execution.NewBroker(b)
+
+	limit, tp, sl := 186.0, 180.0, 190.0
+	if _, err := exec.Submit(context.Background(), order.Order{
+		Symbol: "AAPL", Side: order.Sell, Quantity: 10, Type: order.Limit,
+		Limit: &limit, TakeProfit: &tp, StopLoss: &sl,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.bracketOrders) != 1 {
+		t.Fatalf("expected one bracket order, got %d", len(b.bracketOrders))
+	}
+}
+
 // An order with only one protective leg cannot be sent to the broker,
 // which places a bracket or nothing, so it is rejected rather than
 // trading without the protection it asked for.
@@ -208,6 +282,29 @@ func TestLiveExecutor_DifferentOrderTypesCarryDifferentKeys(t *testing.T) {
 	}
 	if b.keys[0] == b.keys[1] {
 		t.Error("a market order and a limit order shared an idempotency key")
+	}
+}
+
+// The same id used for different orders must not carry the same key:
+// the broker's idempotency cache would otherwise answer the second
+// order with the first order's response instead of placing it.
+func TestLiveExecutor_DifferentOrdersWithTheSameIDCarryDifferentKeys(t *testing.T) {
+	b := &fakeBroker{}
+	exec := execution.NewBroker(b)
+
+	first := order.Order{ID: "signal-42", Symbol: "AAPL", Side: order.Buy, Quantity: 10, Type: order.Market}
+	second := order.Order{ID: "signal-42", Symbol: "AAPL", Side: order.Buy, Quantity: 20, Type: order.Market}
+	third := order.Order{ID: "signal-42", Symbol: "MSFT", Side: order.Buy, Quantity: 10, Type: order.Market}
+	for _, o := range []order.Order{first, second, third} {
+		if _, err := exec.Submit(context.Background(), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(b.keys) != 3 {
+		t.Fatalf("expected 3 keys, got %d", len(b.keys))
+	}
+	if b.keys[0] == b.keys[1] || b.keys[0] == b.keys[2] || b.keys[1] == b.keys[2] {
+		t.Errorf("orders with the same id but different terms shared an idempotency key: %v", b.keys)
 	}
 }
 

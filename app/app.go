@@ -31,10 +31,10 @@ func (a *App) resolve() error {
 		return a.logFileErr
 	}
 
-	switch {
-	case a.backtestCfg != nil:
-	case a.liveCfg != nil:
-	default:
+	if a.backtestCfg != nil && a.liveCfg != nil {
+		return errors.New("app: both backtest and live configured (use WithBacktest or WithLive, not both)")
+	}
+	if a.backtestCfg == nil && a.liveCfg == nil {
 		return fmt.Errorf("app: no mode configured (use WithBacktest or WithLive)")
 	}
 
@@ -61,21 +61,27 @@ func (a *App) resolve() error {
 // WithTradingDayFunc and WithMarketCloseFunc win over it: they replace
 // the provider's answers rather than adding to them.
 func (a *App) applyCalendar() error {
-	if a.calendar == nil {
+	base := a.calendarBase
+	if base == nil {
+		base = a.calendar
+	}
+	if base == nil {
 		return errors.New("app: a calendar provider is required (WithCalendarProvider)")
 	}
+	cal := base
 	// A strategy that trades on days the exchange was closed still needs
 	// a session to resolve its slots against. The standard session stands
 	// in for the days the provider has no answer for.
 	if a.tradingDayOverride != nil {
-		a.calendar = calendar.WithSessionFallback(a.calendar)
+		cal = calendar.WithSessionFallback(cal)
 	}
 	if a.marketCloseOverride != nil {
-		a.calendar = calendar.WithCloseFunc(a.calendar, a.marketCloseOverride)
+		cal = calendar.WithCloseFunc(cal, a.marketCloseOverride)
 	}
 	if a.tradingDayOverride != nil {
-		a.calendar = calendar.WithTradingDayFunc(a.calendar, a.tradingDayOverride)
+		cal = calendar.WithTradingDayFunc(cal, a.tradingDayOverride)
 	}
+	a.calendar = cal
 	a.tradingDay = calendar.NewTradingDayFunc(a.calendar)
 	return nil
 }

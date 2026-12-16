@@ -178,7 +178,14 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 			// The symbol has a shorter history than was asked for, so
 			// it is left out rather than silently computed over fewer
 			// bars than asked for.
-			c.storeBars(symbol, asOf, bars)
+			//
+			// The short series is cached only when its newest bar is
+			// the session's own: a stale series cached under this
+			// session would be served to a later, smaller lookback as
+			// if it were current.
+			if len(bars) > 0 && sameDate(bars[len(bars)-1].Timestamp, asOf) {
+				c.storeBars(symbol, asOf, bars)
+			}
 			continue
 		}
 
