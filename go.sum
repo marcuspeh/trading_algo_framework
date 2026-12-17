@@ -16,6 +16,8 @@ github.com/marcuspeh/indicators-go v0.0.0-20260830162248-a9470b0a6c0a h1:N89vakz
 github.com/marcuspeh/indicators-go v0.0.0-20260830162248-a9470b0a6c0a/go.mod h1:jt2niPlmscJTHX2CckKqLsz0uEfFzyxkZmdhKeBW1AI=
 github.com/marcuspeh/market-data-service/sdk/go v0.0.0-20261216172321-b4ae2fbf96ec h1:DkNyOt7mXHYSdAit2LlJaMAHbO/XxM7wARy6RgD01Ko=
 github.com/marcuspeh/market-data-service/sdk/go v0.0.0-20261216172321-b4ae2fbf96ec/go.mod h1:qcnKzD4TPO4Gy2Y55jLkcwDRvOqFRcCgn/ow3yjygNU=
+github.com/marcuspeh/market-data-service/sdk/go v0.0.0-20261216173219-b92393fdee9a h1:9I6doPI7rPPA1Kbg/4vVT0fYQcbkvRtts/esGX8RA2k=
+github.com/marcuspeh/market-data-service/sdk/go v0.0.0-20261216173219-b92393fdee9a/go.mod h1:qcnKzD4TPO4Gy2Y55jLkcwDRvOqFRcCgn/ow3yjygNU=
 github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=
 github.com/mattn/go-isatty v0.0.20/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
 github.com/ncruces/go-strftime v0.1.9 h1:bY0MQC28UADQmHmaF5dgpLmImcShSi2kHU9XLdhx/f4=

@@ -34,6 +34,17 @@ type BarProvider interface {
 	Bar(symbol string, date time.Time) (order.Bar, bool)
 }
 
+// MinuteBarProvider supplies the one-minute bars for a symbol on a
+// given date, ordered oldest first.
+//
+// The fill model reads it when a daily bar reached both the stop-loss
+// and the take-profit of a bracket: only the intraday sequence can say
+// which leg the market hit first. A provider that cannot serve the
+// session reports false.
+type MinuteBarProvider interface {
+	MinuteBars(symbol string, date time.Time) ([]order.Bar, bool)
+}
+
 // Prefetcher is a market client that can be told how far ahead to
 // prefetch its history.
 //

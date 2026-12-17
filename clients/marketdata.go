@@ -44,11 +44,19 @@ const prefetchChunkDays = 180
 const secondsPerDay = 24 * 60 * 60
 
 // MarketSource is the subset of marketdata.Client functionality the
-// market adapter needs. It mirrors the SDK's three public methods.
+// market adapter needs. It mirrors the SDK's daily-bar and constituents
+// methods.
 type MarketSource interface {
 	GetBars(ctx context.Context, ticker string, from, to time.Time) (*marketdata.BarsResponse, error)
 	GetBarsBatch(ctx context.Context, symbols []string, from, to time.Time) (*marketdata.BatchBarsResponse, error)
 	GetConstituents(ctx context.Context, symbol string, date time.Time) (*marketdata.ConstituentResponse, error)
+}
+
+// IntradayMarketSource is the part of the SDK the adapter needs for
+// minute bars. It is separate from MarketSource so a source that only
+// serves daily bars still satisfies MarketSource.
+type IntradayMarketSource interface {
+	GetBarsWithInterval(ctx context.Context, ticker string, from, to time.Time, interval string) (*marketdata.BarsResponse, error)
 }
 
 // Market adapts the market-data-service SDK to the framework's
@@ -69,14 +77,22 @@ type Market struct {
 	horizon  time.Time
 	log      job.Logger
 
-	mu       sync.Mutex
-	cache    map[string][]order.Bar
-	coverage map[string]*coverage
+	mu          sync.Mutex
+	cache       map[string][]order.Bar
+	coverage    map[string]*coverage
+	minuteCache map[minuteKey][]order.Bar
+}
+
+// minuteKey identifies a session's one-minute bars in the cache.
+type minuteKey struct {
+	symbol string
+	date   string
 }
 
 // Compile-time proof that the adapter can also supply prices to a
 // fill model.
 var _ market.BarProvider = (*Market)(nil)
+var _ market.MinuteBarProvider = (*Market)(nil)
 
 // NewMarket returns a market adapter over the market-data service.
 //
@@ -86,12 +102,13 @@ var _ market.BarProvider = (*Market)(nil)
 // about the session a bar belongs to.
 func NewMarket(c MarketSource, cal calendar.Provider) *Market {
 	return &Market{
-		client:   c,
-		calendar: cal,
-		timeout:  DefaultMarketTimeout,
-		log:      logging.Nop(),
-		cache:    map[string][]order.Bar{},
-		coverage: map[string]*coverage{},
+		client:      c,
+		calendar:    cal,
+		timeout:     DefaultMarketTimeout,
+		log:         logging.Nop(),
+		cache:       map[string][]order.Bar{},
+		coverage:    map[string]*coverage{},
+		minuteCache: map[minuteKey][]order.Bar{},
 	}
 }
 
@@ -371,6 +388,56 @@ func (m *Market) Bar(symbol string, date time.Time) (order.Bar, bool) {
 		return order.Bar{}, false
 	}
 	return barOn(bars, day)
+}
+
+// MinuteBars returns the one-minute bars for a symbol on the given
+// date, oldest first.
+//
+// It is the fill model's view of the intraday session. The bars are
+// cached, because the fill model may ask about the same session more
+// than once. A source that cannot serve intraday bars, and a session
+// the service has no bars for or could not serve, reports false.
+func (m *Market) MinuteBars(symbol string, date time.Time) ([]order.Bar, bool) {
+	if m.client == nil || symbol == "" {
+		return nil, false
+	}
+	src, ok := m.client.(IntradayMarketSource)
+	if !ok {
+		return nil, false
+	}
+
+	day := nyseDay(date)
+	key := minuteKey{symbol: symbol, date: day.Format("2006-01-02")}
+
+	m.mu.Lock()
+	cached, found := m.minuteCache[key]
+	m.mu.Unlock()
+	if found {
+		return cached, len(cached) > 0
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+	defer cancel()
+	resp, err := src.GetBarsWithInterval(ctx, symbol, day, day, "1m")
+	if err != nil {
+		return nil, false
+	}
+
+	bars := toBars(symbol, resp.Bars)
+	out := make([]order.Bar, 0, len(bars))
+	for _, b := range bars {
+		if sameDay(b.Timestamp, day) {
+			out = append(out, b)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Timestamp.Before(out[j].Timestamp)
+	})
+
+	m.mu.Lock()
+	m.minuteCache[key] = out
+	m.mu.Unlock()
+	return out, len(out) > 0
 }
 
 // barsIn returns the cached bars for a symbol, fetching whatever is

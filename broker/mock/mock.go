@@ -34,6 +34,12 @@ type Config struct {
 	// Bars supplies the price a fill happens at.
 	Bars market.BarProvider
 
+	// MinuteBars supplies the one-minute bars of a session, used to
+	// decide which protective leg of a bracket the market hit first.
+	// It is optional: without one, a session that reached both legs
+	// resolves to the stop-loss.
+	MinuteBars market.MinuteBarProvider
+
 	// Session resolves the session a timestamp belongs to.
 	Session *clock.Session
 
@@ -74,12 +80,13 @@ type Logger interface {
 //
 // It is safe for concurrent use.
 type Mock struct {
-	mu        sync.Mutex
-	portfolio *portfolio.Backtest
-	bars      market.BarProvider
-	session   *clock.Session
-	logger    Logger
-	fills     order.FillSink
+	mu         sync.Mutex
+	portfolio  *portfolio.Backtest
+	bars       market.BarProvider
+	minuteBars market.MinuteBarProvider
+	session    *clock.Session
+	logger     Logger
+	fills      order.FillSink
 
 	slippageBps        float64
 	commission         float64
@@ -191,6 +198,7 @@ func New(cfg Config) *Mock {
 	return &Mock{
 		portfolio:          p,
 		bars:               cfg.Bars,
+		minuteBars:         cfg.MinuteBars,
 		session:            s,
 		logger:             logger,
 		fills:              cfg.Fills,
@@ -434,10 +442,7 @@ func (m *Mock) AdvanceSession(session time.Time) {
 			// earlier in this pass.
 			continue
 		}
-		if session.Before(o.evaluableFrom) {
-			continue
-		}
-		if !o.lastEvaluated.IsZero() && !session.After(o.lastEvaluated) {
+		if !m.evaluable(o, session) {
 			continue
 		}
 		o.lastEvaluated = session
@@ -453,6 +458,14 @@ func (m *Mock) AdvanceSession(session time.Time) {
 			if expires {
 				m.expire(id)
 			}
+			continue
+		}
+
+		// The daily bar reached the stop-loss. If it reached the
+		// take-profit too, the one-minute bars say which leg the
+		// market hit first; when the take-profit came first, the
+		// stop-loss waits and the take-profit fills instead.
+		if o.kind == kindStopLoss && o.limitTriggered(bar) && m.takeProfitFillsFirst(o, bar, session) {
 			continue
 		}
 
@@ -480,12 +493,75 @@ func (m *Mock) expire(id int) {
 	m.finalStatus[id] = "Cancelled"
 }
 
+// evaluable reports whether o is due to be evaluated against the
+// session.
+func (m *Mock) evaluable(o *restingOrder, session time.Time) bool {
+	if session.Before(o.evaluableFrom) {
+		return false
+	}
+	if !o.lastEvaluated.IsZero() && !session.After(o.lastEvaluated) {
+		return false
+	}
+	return true
+}
+
+// siblingLeg returns the other leg of o's bracket with the given kind.
+func (m *Mock) siblingLeg(o *restingOrder, kind orderKind) *restingOrder {
+	if o.group == 0 {
+		return nil
+	}
+	for _, other := range m.orders {
+		if other != o && other.group == o.group && other.kind == kind {
+			return other
+		}
+	}
+	return nil
+}
+
+// takeProfitFillsFirst reports whether the take-profit of the bracket
+// stop-loss sl belongs to should fill before sl for the session.
+//
+// The daily bar reached the stop, so the sibling take-profit is checked
+// for the same session: a sibling that is not eligible or did not
+// trigger on the bar means there is no conflict. Otherwise the
+// one-minute bars of the session are walked in order and the leg whose
+// price is reached first fills. When both legs trigger in the same
+// minute bar, or the minute bars are unavailable, the stop-loss wins.
+func (m *Mock) takeProfitFillsFirst(sl *restingOrder, bar order.Bar, session time.Time) bool {
+	if sl.group == 0 || m.minuteBars == nil {
+		return false
+	}
+	tp := m.siblingLeg(sl, kindTakeProfit)
+	if tp == nil || !m.evaluable(tp, session) || !tp.limitTriggered(bar) {
+		return false
+	}
+	bars, ok := m.minuteBars.MinuteBars(sl.order.Symbol, session)
+	if !ok {
+		return false
+	}
+	for _, minuteBar := range bars {
+		tpHit := tp.limitTriggered(minuteBar)
+		slHit := sl.limitTriggered(minuteBar)
+		switch {
+		case tpHit && slHit:
+			// Both hit inside the same minute: the stop-loss wins.
+			return false
+		case slHit:
+			return false
+		case tpHit:
+			return true
+		}
+	}
+	return false
+}
+
 // evaluationRank orders the orders of a bracket: the entry first, then
 // the stop-loss, then the take-profit.
 //
-// A bar that reaches both the stop and the target is taken to have hit
-// the stop first. Which of the two came first is not knowable from a
-// daily bar, and assuming the target flatters the strategy.
+// A bar that reaches both the stop and the target is resolved by the
+// one-minute bars when they are available. When they are not, or when
+// both legs trigger in the same minute bar, the stop-loss is taken to
+// have hit first: assuming the target flatters the strategy.
 func evaluationRank(kind orderKind) int {
 	switch kind {
 	case kindStopLoss:

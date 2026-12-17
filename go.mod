@@ -6,7 +6,7 @@ require (
 	github.com/marcuspeh/go-tools v0.0.0-20260322035212-e79095b18af5
 	github.com/marcuspeh/ibkr-proxy/sdk/go v0.0.0-20260904165025-4b70f50df904
 	github.com/marcuspeh/indicators-go v0.0.0-20260830162248-a9470b0a6c0a
-	github.com/marcuspeh/market-data-service/sdk/go v0.0.0-20261216172321-b4ae2fbf96ec
+	github.com/marcuspeh/market-data-service/sdk/go v0.0.0-20261216173219-b92393fdee9a
 	modernc.org/sqlite v1.34.5
 )
 

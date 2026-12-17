@@ -684,11 +684,12 @@ func TestMock_DayOrderFillsWhenTheSessionTradesThroughIt(t *testing.T) {
 }
 
 // A bar that reaches both the take-profit and the stop-loss of a
-// bracket always resolves to the stop-loss.
+// bracket resolves to the stop-loss when no one-minute bars are
+// available.
 //
-// Which of the two came first is not knowable from a daily bar, and the
-// choice has to be the same on every run: a backtest whose P&L depends
-// on Go's map order is not reproducible.
+// Which of the two came first is not knowable from a daily bar alone,
+// and the choice has to be the same on every run: a backtest whose P&L
+// depends on Go's map order is not reproducible.
 func TestMock_BracketResolvesTheStopLossWhenBothLegsTrigger(t *testing.T) {
 	for run := 0; run < 50; run++ {
 		at := time.Date(2024, 1, 3, 9, 0, 0, 0, calendar.NYSE)
@@ -732,5 +733,111 @@ func TestMock_BracketResolvesTheStopLossWhenBothLegsTrigger(t *testing.T) {
 		if got, want := p.Cash(), float64(10_000-10*100+10*90); got != want {
 			t.Fatalf("run %d: cash=%f want %f (the stop-loss must win)", run, got, want)
 		}
+	}
+}
+
+// minuteBars is a fixed set of one-minute bars keyed by date.
+type minuteBars map[string][]order.Bar
+
+func (b minuteBars) MinuteBars(_ string, date time.Time) ([]order.Bar, bool) {
+	bars, ok := b[date.Format("2006-01-02")]
+	return bars, ok
+}
+
+// When both protective legs trigger on a daily bar, the one-minute
+// bars of that session decide which leg fills first. If both legs
+// trigger in the same minute bar, the stop-loss still wins.
+func TestMock_BracketUsesMinuteBarsToResolveBothLegs(t *testing.T) {
+	tests := []struct {
+		name     string
+		minutes  minuteBars
+		wantCash float64
+	}{
+		{
+			name: "take-profit hits first",
+			minutes: minuteBars{
+				"2024-01-05": {
+					{Timestamp: time.Date(2024, 1, 5, 9, 31, 0, 0, calendar.NYSE), Open: 100, High: 116, Low: 100, Close: 110},
+					{Timestamp: time.Date(2024, 1, 5, 9, 32, 0, 0, calendar.NYSE), Open: 110, High: 130, Low: 80, Close: 100},
+				},
+			},
+			wantCash: 10_000 - 10*100 + 10*115,
+		},
+		{
+			name: "stop-loss hits first",
+			minutes: minuteBars{
+				"2024-01-05": {
+					{Timestamp: time.Date(2024, 1, 5, 9, 31, 0, 0, calendar.NYSE), Open: 100, High: 110, Low: 89, Close: 95},
+					{Timestamp: time.Date(2024, 1, 5, 9, 32, 0, 0, calendar.NYSE), Open: 95, High: 130, Low: 80, Close: 100},
+				},
+			},
+			wantCash: 10_000 - 10*100 + 10*90,
+		},
+		{
+			name: "both legs hit in the same minute bar",
+			minutes: minuteBars{
+				"2024-01-05": {
+					{Timestamp: time.Date(2024, 1, 5, 9, 31, 0, 0, calendar.NYSE), Open: 100, High: 120, Low: 85, Close: 100},
+				},
+			},
+			wantCash: 10_000 - 10*100 + 10*90,
+		},
+		{
+			name: "minute bars do not show either leg",
+			minutes: minuteBars{
+				"2024-01-05": {
+					{Timestamp: time.Date(2024, 1, 5, 9, 31, 0, 0, calendar.NYSE), Open: 100, High: 110, Low: 95, Close: 100},
+				},
+			},
+			wantCash: 10_000 - 10*100 + 10*90,
+		},
+		{
+			name:     "no minute bars for the session",
+			minutes:  minuteBars{},
+			wantCash: 10_000 - 10*100 + 10*90,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			at := time.Date(2024, 1, 3, 9, 0, 0, 0, calendar.NYSE)
+			p := portfolio.NewBacktest(10_000)
+			m := mock.New(mock.Config{
+				Portfolio: p,
+				Bars: bars{
+					"2024-01-04": {Timestamp: day(2024, 1, 4), Open: 100, High: 102, Low: 90, Close: 100},
+					"2024-01-05": {Timestamp: day(2024, 1, 5), Open: 100, High: 130, Low: 80, Close: 100},
+				},
+				MinuteBars: tt.minutes,
+				Session:    session(t, at),
+			})
+
+			if _, err := m.PlaceBracketOrder(context.Background(), broker.BracketOrderRequest{
+				OrderRequest: broker.OrderRequest{
+					Contract:      broker.Contract{Symbol: "AAPL"},
+					Action:        "BUY",
+					TotalQuantity: 10,
+				},
+				LmtPrice:  102,
+				TPPrice:   115,
+				SLPrice:   90,
+				ParentTIF: "GTC",
+			}, "key-1"); err != nil {
+				t.Fatal(err)
+			}
+
+			m.AdvanceSession(day(2024, 1, 4))
+			if got := p.Position("AAPL").Quantity; got != 10 {
+				t.Fatalf("quantity=%f want 10", got)
+			}
+
+			m.AdvanceSession(day(2024, 1, 5))
+			if got := p.Position("AAPL").Quantity; got != 0 {
+				t.Fatalf("quantity=%f want 0", got)
+			}
+			if got := p.Cash(); got != tt.wantCash {
+				t.Errorf("cash=%f want %f", got, tt.wantCash)
+			}
+		})
 	}
 }

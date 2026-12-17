@@ -119,6 +119,15 @@ func (a *App) resolveBacktest() error {
 		bars = provider
 	}
 
+	// The fill model resolves a bracket whose daily bar reached both
+	// protective legs against the session's one-minute bars. A bar
+	// source that cannot serve them leaves the stop-loss-first rule in
+	// place.
+	var minuteBars market.MinuteBarProvider
+	if provider, ok := bars.(market.MinuteBarProvider); ok {
+		minuteBars = provider
+	}
+
 	// The backtest knows the window it runs over, so the market client
 	// is told how far ahead to prefetch. A client that can prefetch
 	// fills its cache a chunk at a time, and asks the service once per
@@ -170,6 +179,7 @@ func (a *App) resolveBacktest() error {
 	mockBroker := mock.New(mock.Config{
 		Portfolio:          a.portfolio.(*portfolio.Backtest),
 		Bars:               bars,
+		MinuteBars:         minuteBars,
 		Session:            a.session,
 		SlippageBps:        cfg.SlippageBps,
 		Commission:         cfg.Commission,
