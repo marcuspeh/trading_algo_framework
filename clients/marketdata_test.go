@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 	"time"
 
@@ -29,27 +30,77 @@ func (f *fakeMDS) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/constituents", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		f.requests = append(f.requests, q.Get("etf")+"@"+q.Get("date"))
-		if q.Get("etf") == "" || q.Get("date") == "" {
+		etf := q.Get("etf")
+		if q.Get("date") != "" {
+			f.requests = append(f.requests, etf+"@"+q.Get("date"))
+			if etf == "" {
+				http.Error(w, `{"detail":[{"msg":"Field required"}]}`, http.StatusUnprocessableEntity)
+				return
+			}
+			if !f.supported[etf] {
+				writeJSON(w, http.StatusBadRequest, map[string]string{
+					"detail": "Symbol '" + etf + "' is not supported.",
+				})
+				return
+			}
+			tickers, ok := f.snapshots[etf][q.Get("date")]
+			if !ok {
+				writeJSON(w, http.StatusNotFound, map[string]string{
+					"detail": "'No constituents snapshot for " + etf + " on " + q.Get("date") + "'",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"symbol": etf, "date": q.Get("date"),
+				"constituents": tickers, "source": "parquet",
+			})
+			return
+		}
+
+		fromS, toS := q.Get("from"), q.Get("to")
+		f.requests = append(f.requests, etf+"@"+fromS+".."+toS)
+		if etf == "" || fromS == "" || toS == "" {
 			http.Error(w, `{"detail":[{"msg":"Field required"}]}`, http.StatusUnprocessableEntity)
 			return
 		}
-		if !f.supported[q.Get("etf")] {
+		if !f.supported[etf] {
 			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"detail": "Symbol '" + q.Get("etf") + "' is not supported.",
+				"detail": "Symbol '" + etf + "' is not supported.",
 			})
 			return
 		}
-		tickers, ok := f.snapshots[q.Get("etf")][q.Get("date")]
-		if !ok {
+		from, err1 := time.Parse("2006-01-02", fromS)
+		to, err2 := time.Parse("2006-01-02", toS)
+		if err1 != nil || err2 != nil || to.Before(from) {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		var dates []string
+		for d := range f.snapshots[etf] {
+			pd, err := time.Parse("2006-01-02", d)
+			if err != nil {
+				continue
+			}
+			if !pd.Before(from) && !pd.After(to) {
+				dates = append(dates, d)
+			}
+		}
+		sort.Strings(dates)
+		if len(dates) == 0 {
 			writeJSON(w, http.StatusNotFound, map[string]string{
-				"detail": "'No constituents snapshot for " + q.Get("etf") + " on " + q.Get("date") + "'",
+				"detail": "No constituents snapshot for " + etf + " between " + fromS + " and " + toS,
 			})
 			return
+		}
+		snaps := make([]map[string]any, 0, len(dates))
+		for _, d := range dates {
+			snaps = append(snaps, map[string]any{
+				"date": d, "constituents": f.snapshots[etf][d],
+			})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"symbol": q.Get("etf"), "date": q.Get("date"),
-			"constituents": tickers, "source": "parquet",
+			"symbol": etf, "from": fromS, "to": toS,
+			"snapshots": snaps, "source": "parquet",
 		})
 	})
 	return mux
@@ -157,5 +208,84 @@ func TestConstituents_AcceptsRawSDKClient(t *testing.T) {
 	var c clients.Universe = marketdata.NewClient("http://localhost:1")
 	if c == nil {
 		t.Fatal("unreachable")
+	}
+}
+
+// With a horizon the adapter asks the service for a range of snapshot
+// dates once per chunk, and answers later sessions from that cache.
+func TestConstituents_HorizonPrefetchesInChunksAndCaches(t *testing.T) {
+	f, srv := newFakeMDS(t, map[string]map[string][]string{
+		"SPY": {
+			"2024-01-05": {"OLD"},
+			"2024-01-08": {"JAN"},
+			"2024-02-01": {"FEB"},
+			"2025-01-02": {"NEXT"},
+		},
+	}, "SPY")
+
+	u := clients.NewConstituents(marketdata.NewClient(srv.URL)).
+		WithHorizon(time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC))
+
+	day := func(s string) time.Time {
+		t.Helper()
+		d, err := time.Parse("2006-01-02", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	expect := func(date, want string) {
+		t.Helper()
+		got, err := u.Constituents(context.Background(), "SPY", day(date))
+		if err != nil {
+			t.Fatalf("%s: err=%v", date, err)
+		}
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: got %v want [%s]", date, got, want)
+		}
+	}
+
+	expect("2024-01-08", "JAN")
+	if len(f.requests) != 1 {
+		t.Fatalf("after first read: requests=%v, want 1", f.requests)
+	}
+	if f.requests[0] != "SPY@2024-01-01..2024-03-17" {
+		t.Fatalf("range request = %q", f.requests[0])
+	}
+
+	// The rest of the chunk is served from the cache, including dates
+	// with no snapshot of their own, which resolve to the latest one.
+	expect("2024-01-09", "JAN")
+	expect("2024-02-02", "FEB")
+	if len(f.requests) != 1 {
+		t.Fatalf("within chunk: requests=%v, want still 1", f.requests)
+	}
+
+	// A date in the next chunk asks the service once more.
+	expect("2025-01-02", "NEXT")
+	if len(f.requests) != 2 {
+		t.Fatalf("next chunk: requests=%v, want 2", f.requests)
+	}
+	if f.requests[1] != "SPY@2024-12-26..2025-02-01" {
+		t.Fatalf("second range request = %q", f.requests[1])
+	}
+}
+
+// A range the service has no snapshots for is not asked for again on
+// every session of that range.
+func TestConstituents_HorizonCachesAnEmptyRange(t *testing.T) {
+	f, srv := newFakeMDS(t, map[string]map[string][]string{}, "SPY")
+
+	u := clients.NewConstituents(marketdata.NewClient(srv.URL)).
+		WithHorizon(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC))
+
+	for _, d := range []string{"2024-01-10", "2024-01-10", "2024-01-11"} {
+		day, _ := time.Parse("2006-01-02", d)
+		if _, err := u.Constituents(context.Background(), "SPY", day); !errors.Is(err, job.ErrNotFound) {
+			t.Fatalf("%s: err=%v want ErrNotFound", d, err)
+		}
+	}
+	if len(f.requests) != 1 {
+		t.Fatalf("requests=%v, want 1 range request", f.requests)
 	}
 }

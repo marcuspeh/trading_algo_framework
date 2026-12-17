@@ -237,10 +237,21 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 	// The symbols are grouped by the window they still need: one the
 	// cache already covers needs no request, and the rest usually share
 	// a single window.
+	//
+	// The coverage is read once for the whole batch rather than once
+	// per symbol: a universe of hundreds of names is otherwise hundreds
+	// of lock acquisitions for the same snapshot.
+	m.mu.Lock()
+	coverageBySymbol := make(map[string]*coverage, len(symbols))
+	for _, symbol := range symbols {
+		coverageBySymbol[symbol] = m.coverage[symbol]
+	}
+	m.mu.Unlock()
+
 	groups := map[barWindow][]string{}
 	var covered []string
 	for _, symbol := range symbols {
-		needFrom, needTo := m.neededWindow(symbol, from, fetchTo)
+		needFrom, needTo := neededWindowFor(coverageBySymbol[symbol], from, fetchTo)
 		if needFrom.After(needTo) {
 			covered = append(covered, symbol)
 			continue
@@ -282,11 +293,15 @@ func (m *Market) BarsBatch(ctx context.Context, symbols []string, lookback int, 
 	}
 
 	// The symbols the cache already covers are served from it.
+	m.mu.Lock()
+	cachedBySymbol := make(map[string][]order.Bar, len(covered))
 	for _, symbol := range covered {
-		m.mu.Lock()
-		cached := m.cache[symbol]
-		m.mu.Unlock()
-		trimmed := trimBars(cached, lookback, to)
+		cachedBySymbol[symbol] = m.cache[symbol]
+	}
+	m.mu.Unlock()
+
+	for _, symbol := range covered {
+		trimmed := trimBars(cachedBySymbol[symbol], lookback, to)
 		if len(trimmed) == 0 {
 			continue
 		}
@@ -398,7 +413,13 @@ func (m *Market) neededWindow(symbol string, from, to time.Time) (time.Time, tim
 	m.mu.Lock()
 	entry := m.coverage[symbol]
 	m.mu.Unlock()
+	return neededWindowFor(entry, from, to)
+}
 
+// neededWindowFor computes the missing part of a window from an
+// already-read coverage entry, so a batch can read coverage once and
+// answer every symbol without taking the lock again.
+func neededWindowFor(entry *coverage, from, to time.Time) (time.Time, time.Time) {
 	switch {
 	case entry == nil:
 		// Nothing cached.
@@ -493,8 +514,9 @@ func toBars(symbol string, bars []marketdata.Bar) []order.Bar {
 // The result is a window onto bars, not a copy of them: a caller must
 // not write to the bars it is given.
 func trimBars(bars []order.Bar, lookback int, to time.Time) []order.Bar {
+	toY, toM, toD := to.Date()
 	end := len(bars)
-	for end > 0 && afterDay(bars[end-1].Timestamp, to) {
+	for end > 0 && compareDay(bars[end-1].Timestamp, toY, toM, toD) > 0 {
 		end--
 	}
 	if end == 0 {
@@ -555,35 +577,48 @@ func mergeBars(a, b []order.Bar) []order.Bar {
 	return deduped
 }
 
-// barOn finds the bar for a date in a series.
+// barOn finds the bar for a date in a sorted series.
 func barOn(bars []order.Bar, day time.Time) (order.Bar, bool) {
-	for _, b := range bars {
-		if sameDay(b.Timestamp, day) {
-			return b, true
-		}
+	dy, dm, dd := day.Date()
+	idx := sort.Search(len(bars), func(i int) bool {
+		return compareDay(bars[i].Timestamp, dy, dm, dd) >= 0
+	})
+	if idx < len(bars) && compareDay(bars[idx].Timestamp, dy, dm, dd) == 0 {
+		return bars[idx], true
 	}
 	return order.Bar{}, false
 }
 
-// sameDay reports whether two times fall on the same calendar date.
-func sameDay(a, b time.Time) bool {
-	ay, am, ad := a.Date()
-	by, bm, bd := b.Date()
-	return ay == by && am == bm && ad == bd
+// compareDay compares the calendar date of t with the date (y, m, d).
+// It returns a negative number, zero or a positive number following the
+// usual comparison convention.
+func compareDay(t time.Time, y int, m time.Month, d int) int {
+	ty, tm, td := t.Date()
+	switch {
+	case ty != y:
+		if ty < y {
+			return -1
+		}
+		return 1
+	case tm != m:
+		if tm < m {
+			return -1
+		}
+		return 1
+	case td != d:
+		if td < d {
+			return -1
+		}
+		return 1
+	default:
+		return 0
+	}
 }
 
-// afterDay reports whether a bar is dated after the given date.
-func afterDay(bar, day time.Time) bool {
-	by, bm, bd := bar.Date()
-	dy, dm, dd := day.Date()
-	switch {
-	case by != dy:
-		return by > dy
-	case bm != dm:
-		return bm > dm
-	default:
-		return bd > dd
-	}
+// sameDay reports whether two times fall on the same calendar date.
+func sameDay(a, b time.Time) bool {
+	by, bm, bd := b.Date()
+	return compareDay(a, by, bm, bd) == 0
 }
 
 // nyseDay returns midnight of the given date on the NYSE calendar.
@@ -724,6 +759,7 @@ func chunkEnd(at time.Time, chunkDays int) time.Time {
 // constituents adapter needs.
 type Universe interface {
 	GetConstituents(ctx context.Context, symbol string, date time.Time) (*marketdata.ConstituentResponse, error)
+	GetConstituentsRange(ctx context.Context, symbol string, from, to time.Time) (*marketdata.ConstituentRangeResponse, error)
 }
 
 // constituentsLookbackDays bounds how far back the adapter searches for
@@ -735,16 +771,56 @@ const constituentsLookbackDays = 7
 // Constituents adapts the market-data-service SDK to the framework's
 // universe.Client interface.
 //
-// The service stores one snapshot per calendar day and exposes only
-// exact-date lookups, so a date without a snapshot is resolved by
-// walking backwards to the most recent one. That matches the
-// "most recent snapshot at or before asOf" rule the in-memory
-// StaticConstituents implements, so both sources agree on semantics.
+// The service stores one snapshot per calendar day. A date without a
+// snapshot is resolved by walking backwards to the most recent one.
+// That matches the "most recent snapshot at or before asOf" rule the
+// in-memory StaticConstituents implements, so both sources agree on
+// semantics.
+//
+// With a horizon - which a backtest sets - the adapter asks the service
+// for a chunk of snapshot dates at a time and answers from its cache,
+// rather than asking for one date on every session.
 type Constituents struct {
 	client Universe
+
+	mu        sync.Mutex
+	horizon   time.Time
+	snapshots map[string]map[string][]string // etf -> YYYY-MM-DD -> tickers
+	covered   map[string][]barWindow         // etf -> ranges the service answered
 }
 
-func NewConstituents(c Universe) *Constituents { return &Constituents{client: c} }
+func NewConstituents(c Universe) *Constituents {
+	return &Constituents{
+		client:    c,
+		snapshots: map[string]map[string][]string{},
+		covered:   map[string][]barWindow{},
+	}
+}
+
+// WithHorizon sets the last date the adapter prefetches constituents
+// for, and returns the adapter.
+func (c *Constituents) WithHorizon(end time.Time) *Constituents {
+	c.SetHorizon(end)
+	return c
+}
+
+// SetHorizon sets the last date the adapter prefetches constituents for.
+//
+// A backtest knows the day it runs to. With a horizon the adapter asks
+// the service for snapshots a chunk of dates at a time and answers from
+// its cache, rather than asking for one date on every session.
+//
+// The horizon does not shorten the answer: a read only sees snapshots
+// dated on or before the date it asks about.
+func (c *Constituents) SetHorizon(end time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if end.IsZero() {
+		c.horizon = time.Time{}
+		return
+	}
+	c.horizon = nyseDay(end)
+}
 
 // Constituents returns the constituents of an ETF as of the given date.
 //
@@ -761,18 +837,39 @@ func (c *Constituents) Constituents(ctx context.Context, etfSymbol string, asOf 
 	}
 
 	// The service keys snapshots by NYSE calendar date.
-	date := clock.NYSETime(asOf)
+	day := nyseDay(asOf)
+
+	c.mu.Lock()
+	horizon := c.horizon
+	c.mu.Unlock()
+
+	if !horizon.IsZero() && !horizon.Before(day) {
+		return c.constituentsPrefetched(ctx, etfSymbol, day, horizon)
+	}
+	return c.constituentsWalkBack(ctx, etfSymbol, day)
+}
+
+// constituentsWalkBack resolves a snapshot from the requested date
+// backwards, one date at a time.
+func (c *Constituents) constituentsWalkBack(ctx context.Context, etfSymbol string, day time.Time) ([]string, error) {
+	date := day
 	for i := 0; i <= constituentsLookbackDays; i++ {
+		key := date.Format("2006-01-02")
+
+		c.mu.Lock()
+		cached, ok := c.snapshots[etfSymbol][key]
+		c.mu.Unlock()
+		if ok {
+			return cloneTickers(cached), nil
+		}
+
 		resp, err := c.client.GetConstituents(ctx, etfSymbol, date)
 		if err == nil {
-			out := make([]string, 0, len(resp.Constituents))
-			for _, ticker := range resp.Constituents {
-				if ticker == "" {
-					continue
-				}
-				out = append(out, ticker)
-			}
-			return out, nil
+			tickers := cleanTickers(resp.Constituents)
+			c.mu.Lock()
+			c.storeSnapshotLocked(etfSymbol, key, tickers)
+			c.mu.Unlock()
+			return cloneTickers(tickers), nil
 		}
 		if !isMissingSnapshot(err) {
 			return nil, err
@@ -780,6 +877,133 @@ func (c *Constituents) Constituents(ctx context.Context, etfSymbol string, asOf 
 		date = date.AddDate(0, 0, -1)
 	}
 	return nil, job.ErrNotFound
+}
+
+// constituentsPrefetched answers from the cache, fetching a chunk of
+// snapshot dates when the requested window is not covered yet.
+func (c *Constituents) constituentsPrefetched(ctx context.Context, etfSymbol string, day, horizon time.Time) ([]string, error) {
+	from := day.AddDate(0, 0, -constituentsLookbackDays)
+	to := chunkEnd(day, prefetchChunkDays)
+	if to.After(horizon) {
+		to = horizon
+	}
+
+	c.mu.Lock()
+	if tickers, ok := c.lookupLocked(etfSymbol, day); ok {
+		c.mu.Unlock()
+		return cloneTickers(tickers), nil
+	}
+	if windowCovered(c.covered[etfSymbol], from, day) {
+		c.mu.Unlock()
+		return nil, job.ErrNotFound
+	}
+	c.mu.Unlock()
+
+	resp, err := c.client.GetConstituentsRange(ctx, etfSymbol, from, to)
+	if err != nil {
+		if isMissingSnapshot(err) {
+			c.mu.Lock()
+			c.coverLocked(etfSymbol, from, to)
+			c.mu.Unlock()
+			return nil, job.ErrNotFound
+		}
+		return nil, err
+	}
+
+	c.mu.Lock()
+	for _, snap := range resp.Snapshots {
+		if snap.Date == "" {
+			continue
+		}
+		c.storeSnapshotLocked(etfSymbol, snap.Date, cleanTickers(snap.Constituents))
+	}
+	c.coverLocked(etfSymbol, from, to)
+	tickers, ok := c.lookupLocked(etfSymbol, day)
+	c.mu.Unlock()
+
+	if !ok {
+		return nil, job.ErrNotFound
+	}
+	return cloneTickers(tickers), nil
+}
+
+// lookupLocked returns the most recent snapshot at or before day, within
+// the lookback window. It is called with the lock held.
+func (c *Constituents) lookupLocked(etfSymbol string, day time.Time) ([]string, bool) {
+	byDate := c.snapshots[etfSymbol]
+	if byDate == nil {
+		return nil, false
+	}
+	for i := 0; i <= constituentsLookbackDays; i++ {
+		key := day.AddDate(0, 0, -i).Format("2006-01-02")
+		if tickers, ok := byDate[key]; ok {
+			return tickers, true
+		}
+	}
+	return nil, false
+}
+
+// storeSnapshotLocked records one snapshot. It is called with the lock
+// held.
+func (c *Constituents) storeSnapshotLocked(etfSymbol, key string, tickers []string) {
+	byDate := c.snapshots[etfSymbol]
+	if byDate == nil {
+		byDate = map[string][]string{}
+		c.snapshots[etfSymbol] = byDate
+	}
+	byDate[key] = tickers
+}
+
+// coverLocked records that the service has answered for the date range.
+// It is called with the lock held.
+func (c *Constituents) coverLocked(etfSymbol string, from, to time.Time) {
+	if from.After(to) {
+		return
+	}
+	ranges := append(c.covered[etfSymbol], barWindow{from: from, to: to})
+	sort.Slice(ranges, func(i, j int) bool {
+		return ranges[i].from.Before(ranges[j].from)
+	})
+	merged := ranges[:0]
+	for _, w := range ranges {
+		if n := len(merged); n > 0 && !w.from.After(merged[n-1].to.AddDate(0, 0, 1)) {
+			if w.to.After(merged[n-1].to) {
+				merged[n-1].to = w.to
+			}
+			continue
+		}
+		merged = append(merged, w)
+	}
+	c.covered[etfSymbol] = merged
+}
+
+// windowCovered reports whether a covered range holds the whole window.
+func windowCovered(ranges []barWindow, from, to time.Time) bool {
+	for _, w := range ranges {
+		if !w.from.After(from) && !w.to.Before(to) {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanTickers drops empty ticker symbols from a service answer.
+func cleanTickers(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, ticker := range raw {
+		if ticker == "" {
+			continue
+		}
+		out = append(out, ticker)
+	}
+	return out
+}
+
+// cloneTickers returns a copy the caller may keep.
+func cloneTickers(tickers []string) []string {
+	out := make([]string, len(tickers))
+	copy(out, tickers)
+	return out
 }
 
 // isMissingSnapshot reports whether err means the service holds no

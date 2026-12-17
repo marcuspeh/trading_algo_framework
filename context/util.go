@@ -5,9 +5,13 @@ import (
 )
 
 func sameDate(a, b time.Time) bool {
-	ay, am, ad := a.Date()
 	by, bm, bd := b.Date()
-	return ay == by && am == bm && ad == bd
+	return sameDateYMD(a, by, bm, bd)
+}
+
+func sameDateYMD(a time.Time, y int, m time.Month, d int) bool {
+	ay, am, ad := a.Date()
+	return ay == y && am == m && ad == d
 }
 
 type missingDepError struct {

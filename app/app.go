@@ -19,6 +19,7 @@ import (
 	"github.com/marcuspeh/trading-framework/portfolio"
 	"github.com/marcuspeh/trading-framework/risk"
 	"github.com/marcuspeh/trading-framework/tearsheet"
+	"github.com/marcuspeh/trading-framework/universe"
 )
 
 // resolve wires up the convenience stacks (backtest/live) and validates
@@ -125,6 +126,12 @@ func (a *App) resolveBacktest() error {
 	// asked for one more bar per symbol per day, which is what makes a
 	// long backtest slow.
 	if p, ok := a.market.(market.Prefetcher); ok {
+		p.SetHorizon(cfg.End)
+	}
+
+	// The universe snapshots are prefetched the same way: one range
+	// request per chunk rather than one lookup per session.
+	if p, ok := a.universe.(universe.Prefetcher); ok {
 		p.SetHorizon(cfg.End)
 	}
 

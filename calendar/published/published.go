@@ -10,9 +10,9 @@
 // trades on the exchange's current schedule rather than a copy of one
 // that was published years ago.
 //
-// The provider covers the years it has data for and refuses the ones
-// it does not, so a test that wanders outside the published range
-// fails loudly instead of being answered by a guess.
+// The provider covers 2005 through 2029 and refuses the years it does
+// not, so a test that wanders outside the published range fails loudly
+// instead of being answered by a guess.
 package published
 
 import (
@@ -38,6 +38,206 @@ const (
 // Source: the exchange calendar the market-data-service serves, which
 // is the NYSE's published schedule.
 var holidays = map[int][]string{
+	2005: {
+		"2005-01-17", // MLK Day
+		"2005-02-21", // Washington's Birthday
+		"2005-03-25", // Good Friday
+		"2005-05-30", // Memorial Day
+		"2005-07-04", // Independence Day
+		"2005-09-05", // Labor Day
+		"2005-11-24", // Thanksgiving
+		"2005-12-26", // Christmas Day observed (December 25 is a Sunday)
+	},
+	2006: {
+		"2006-01-02", // New Year's Day observed (January 1 is a Sunday)
+		"2006-01-16", // MLK Day
+		"2006-02-20", // Washington's Birthday
+		"2006-04-14", // Good Friday
+		"2006-05-29", // Memorial Day
+		"2006-07-04", // Independence Day
+		"2006-09-04", // Labor Day
+		"2006-11-23", // Thanksgiving
+		"2006-12-25", // Christmas Day
+	},
+	2007: {
+		"2007-01-01", // New Year's Day
+		"2007-01-02", // National day of mourning for President Ford
+		"2007-01-15", // MLK Day
+		"2007-02-19", // Washington's Birthday
+		"2007-04-06", // Good Friday
+		"2007-05-28", // Memorial Day
+		"2007-07-04", // Independence Day
+		"2007-09-03", // Labor Day
+		"2007-11-22", // Thanksgiving
+		"2007-12-25", // Christmas Day
+	},
+	2008: {
+		"2008-01-01", // New Year's Day
+		"2008-01-21", // MLK Day
+		"2008-02-18", // Washington's Birthday
+		"2008-03-21", // Good Friday
+		"2008-05-26", // Memorial Day
+		"2008-07-04", // Independence Day
+		"2008-09-01", // Labor Day
+		"2008-11-27", // Thanksgiving
+		"2008-12-25", // Christmas Day
+	},
+	2009: {
+		"2009-01-01", // New Year's Day
+		"2009-01-19", // MLK Day
+		"2009-02-16", // Washington's Birthday
+		"2009-04-10", // Good Friday
+		"2009-05-25", // Memorial Day
+		"2009-07-03", // Independence Day observed (July 4 is a Saturday)
+		"2009-09-07", // Labor Day
+		"2009-11-26", // Thanksgiving
+		"2009-12-25", // Christmas Day
+	},
+	2010: {
+		"2010-01-01", // New Year's Day
+		"2010-01-18", // MLK Day
+		"2010-02-15", // Washington's Birthday
+		"2010-04-02", // Good Friday
+		"2010-05-31", // Memorial Day
+		"2010-07-05", // Independence Day observed (July 4 is a Sunday)
+		"2010-09-06", // Labor Day
+		"2010-11-25", // Thanksgiving
+		"2010-12-24", // Christmas Day observed (December 25 is a Saturday)
+	},
+	2011: {
+		"2011-01-17", // MLK Day
+		"2011-02-21", // Washington's Birthday
+		"2011-04-22", // Good Friday
+		"2011-05-30", // Memorial Day
+		"2011-07-04", // Independence Day
+		"2011-09-05", // Labor Day
+		"2011-11-24", // Thanksgiving
+		"2011-12-26", // Christmas Day observed (December 25 is a Sunday)
+	},
+	2012: {
+		"2012-01-02", // New Year's Day observed (January 1 is a Sunday)
+		"2012-01-16", // MLK Day
+		"2012-02-20", // Washington's Birthday
+		"2012-04-06", // Good Friday
+		"2012-05-28", // Memorial Day
+		"2012-07-04", // Independence Day
+		"2012-09-03", // Labor Day
+		"2012-10-29", // Hurricane Sandy
+		"2012-10-30", // Hurricane Sandy
+		"2012-11-22", // Thanksgiving
+		"2012-12-25", // Christmas Day
+	},
+	2013: {
+		"2013-01-01", // New Year's Day
+		"2013-01-21", // MLK Day
+		"2013-02-18", // Washington's Birthday
+		"2013-03-29", // Good Friday
+		"2013-05-27", // Memorial Day
+		"2013-07-04", // Independence Day
+		"2013-09-02", // Labor Day
+		"2013-11-28", // Thanksgiving
+		"2013-12-25", // Christmas Day
+	},
+	2014: {
+		"2014-01-01", // New Year's Day
+		"2014-01-20", // MLK Day
+		"2014-02-17", // Washington's Birthday
+		"2014-04-18", // Good Friday
+		"2014-05-26", // Memorial Day
+		"2014-07-04", // Independence Day
+		"2014-09-01", // Labor Day
+		"2014-11-27", // Thanksgiving
+		"2014-12-25", // Christmas Day
+	},
+	2015: {
+		"2015-01-01", // New Year's Day
+		"2015-01-19", // MLK Day
+		"2015-02-16", // Washington's Birthday
+		"2015-04-03", // Good Friday
+		"2015-05-25", // Memorial Day
+		"2015-07-03", // Independence Day observed (July 4 is a Saturday)
+		"2015-09-07", // Labor Day
+		"2015-11-26", // Thanksgiving
+		"2015-12-25", // Christmas Day
+	},
+	2016: {
+		"2016-01-01", // New Year's Day
+		"2016-01-18", // MLK Day
+		"2016-02-15", // Washington's Birthday
+		"2016-03-25", // Good Friday
+		"2016-05-30", // Memorial Day
+		"2016-07-04", // Independence Day
+		"2016-09-05", // Labor Day
+		"2016-11-24", // Thanksgiving
+		"2016-12-26", // Christmas Day observed (December 25 is a Sunday)
+	},
+	2017: {
+		"2017-01-02", // New Year's Day observed (January 1 is a Sunday)
+		"2017-01-16", // MLK Day
+		"2017-02-20", // Washington's Birthday
+		"2017-04-14", // Good Friday
+		"2017-05-29", // Memorial Day
+		"2017-07-04", // Independence Day
+		"2017-09-04", // Labor Day
+		"2017-11-23", // Thanksgiving
+		"2017-12-25", // Christmas Day
+	},
+	2018: {
+		"2018-01-01", // New Year's Day
+		"2018-01-15", // MLK Day
+		"2018-02-19", // Washington's Birthday
+		"2018-03-30", // Good Friday
+		"2018-05-28", // Memorial Day
+		"2018-07-04", // Independence Day
+		"2018-09-03", // Labor Day
+		"2018-11-22", // Thanksgiving
+		"2018-12-05", // National day of mourning for President George H.W. Bush
+		"2018-12-25", // Christmas Day
+	},
+	2019: {
+		"2019-01-01", // New Year's Day
+		"2019-01-21", // MLK Day
+		"2019-02-18", // Washington's Birthday
+		"2019-04-19", // Good Friday
+		"2019-05-27", // Memorial Day
+		"2019-07-04", // Independence Day
+		"2019-09-02", // Labor Day
+		"2019-11-28", // Thanksgiving
+		"2019-12-25", // Christmas Day
+	},
+	2020: {
+		"2020-01-01", // New Year's Day
+		"2020-01-20", // MLK Day
+		"2020-02-17", // Washington's Birthday
+		"2020-04-10", // Good Friday
+		"2020-05-25", // Memorial Day
+		"2020-07-03", // Independence Day observed (July 4 is a Saturday)
+		"2020-09-07", // Labor Day
+		"2020-11-26", // Thanksgiving
+		"2020-12-25", // Christmas Day
+	},
+	2021: {
+		"2021-01-01", // New Year's Day
+		"2021-01-18", // MLK Day
+		"2021-02-15", // Washington's Birthday
+		"2021-04-02", // Good Friday
+		"2021-05-31", // Memorial Day
+		"2021-07-05", // Independence Day observed (July 4 is a Sunday)
+		"2021-09-06", // Labor Day
+		"2021-11-25", // Thanksgiving
+		"2021-12-24", // Christmas Day observed (December 25 is a Saturday)
+	},
+	2022: {
+		"2022-01-17", // MLK Day
+		"2022-02-21", // Washington's Birthday
+		"2022-04-15", // Good Friday
+		"2022-05-30", // Memorial Day
+		"2022-06-20", // Juneteenth observed (June 19 is a Sunday)
+		"2022-07-04", // Independence Day
+		"2022-09-05", // Labor Day
+		"2022-11-24", // Thanksgiving
+		"2022-12-26", // Christmas Day observed (December 25 is a Sunday)
+	},
 	2023: {
 		"2023-01-02", // New Year's Day observed (January 1 is a Sunday)
 		"2023-01-16", // MLK Day
@@ -128,6 +328,79 @@ var holidays = map[int][]string{
 //
 // Source: the NYSE holiday and early closings calendars.
 var earlyCloses = map[int][]string{
+	2005: {
+		"2005-11-25", // Friday after Thanksgiving
+	},
+	2006: {
+		"2006-07-03", // Day before Independence Day
+		"2006-11-24", // Friday after Thanksgiving
+	},
+	2007: {
+		"2007-07-03", // Day before Independence Day
+		"2007-11-23", // Friday after Thanksgiving
+		"2007-12-24", // Christmas Eve
+	},
+	2008: {
+		"2008-07-03", // Day before Independence Day
+		"2008-11-28", // Friday after Thanksgiving
+		"2008-12-24", // Christmas Eve
+	},
+	2009: {
+		"2009-11-27", // Friday after Thanksgiving
+		"2009-12-24", // Christmas Eve
+	},
+	2010: {
+		"2010-11-26", // Friday after Thanksgiving
+	},
+	2011: {
+		"2011-11-25", // Friday after Thanksgiving
+	},
+	2012: {
+		"2012-07-03", // Day before Independence Day
+		"2012-11-23", // Friday after Thanksgiving
+		"2012-12-24", // Christmas Eve
+	},
+	2013: {
+		"2013-07-03", // Day before Independence Day
+		"2013-11-29", // Friday after Thanksgiving
+		"2013-12-24", // Christmas Eve
+	},
+	2014: {
+		"2014-07-03", // Day before Independence Day
+		"2014-11-28", // Friday after Thanksgiving
+		"2014-12-24", // Christmas Eve
+	},
+	2015: {
+		"2015-11-27", // Friday after Thanksgiving
+		"2015-12-24", // Christmas Eve
+	},
+	2016: {
+		"2016-11-25", // Friday after Thanksgiving
+	},
+	2017: {
+		"2017-07-03", // Day before Independence Day
+		"2017-11-24", // Friday after Thanksgiving
+	},
+	2018: {
+		"2018-07-03", // Day before Independence Day
+		"2018-11-23", // Friday after Thanksgiving
+		"2018-12-24", // Christmas Eve
+	},
+	2019: {
+		"2019-07-03", // Day before Independence Day
+		"2019-11-29", // Friday after Thanksgiving
+		"2019-12-24", // Christmas Eve
+	},
+	2020: {
+		"2020-11-27", // Friday after Thanksgiving
+		"2020-12-24", // Christmas Eve
+	},
+	2021: {
+		"2021-11-26", // Friday after Thanksgiving
+	},
+	2022: {
+		"2022-11-25", // Friday after Thanksgiving
+	},
 	2023: {
 		"2023-07-03", // Day before Independence Day
 		"2023-11-24", // Friday after Thanksgiving

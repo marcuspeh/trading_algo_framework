@@ -138,6 +138,7 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 	}
 
 	asOf := c.session.Anchor(c.clock.Now())
+	session := sessionKey(asOf)
 
 	out := make(map[string][]order.Bar, len(symbols))
 
@@ -151,7 +152,7 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 		}
 		seen[symbol] = true
 
-		if bars, ok := c.cachedBars(symbol, lookback, asOf); ok {
+		if bars, ok := c.cachedBars(symbol, lookback, asOf, session); ok {
 			out[symbol] = bars
 			continue
 		}
@@ -166,13 +167,16 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 		return nil, err
 	}
 
+	asOfY, asOfM, asOfD := asOf.Date()
 	for symbol, bars := range fetched {
 		if !seen[symbol] {
 			continue
 		}
-		sort.SliceStable(bars, func(i, j int) bool {
-			return bars[i].Timestamp.Before(bars[j].Timestamp)
-		})
+		if !barsSortedByTimestamp(bars) {
+			sort.SliceStable(bars, func(i, j int) bool {
+				return bars[i].Timestamp.Before(bars[j].Timestamp)
+			})
+		}
 
 		if len(bars) < lookback {
 			// The symbol has a shorter history than was asked for, so
@@ -183,13 +187,13 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 			// the session's own: a stale series cached under this
 			// session would be served to a later, smaller lookback as
 			// if it were current.
-			if len(bars) > 0 && sameDate(bars[len(bars)-1].Timestamp, asOf) {
-				c.storeBars(symbol, asOf, bars)
+			if len(bars) > 0 && sameDateYMD(bars[len(bars)-1].Timestamp, asOfY, asOfM, asOfD) {
+				c.storeBars(symbol, asOf, session, bars)
 			}
 			continue
 		}
 
-		if !sameDate(bars[len(bars)-1].Timestamp, asOf) {
+		if !sameDateYMD(bars[len(bars)-1].Timestamp, asOfY, asOfM, asOfD) {
 			// The symbol has no bar for the session, so it has no
 			// price for it. A stale close handed over as if it were
 			// the session's would size an order the broker cannot
@@ -206,7 +210,7 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 			continue
 		}
 
-		c.storeBars(symbol, asOf, bars)
+		c.storeBars(symbol, asOf, session, bars)
 		out[symbol] = bars[len(bars)-lookback : len(bars) : len(bars)]
 	}
 
@@ -219,9 +223,9 @@ func (c *ctx) Bars(symbols []string, lookback int) (map[string][]order.Bar, erro
 // and holds at least as many bars as were asked for. Anything else - a
 // different session, or a shorter history than requested - needs a
 // fresh fetch.
-func (c *ctx) cachedBars(symbol string, lookback int, asOf time.Time) ([]order.Bar, bool) {
+func (c *ctx) cachedBars(symbol string, lookback int, asOf time.Time, session string) ([]order.Bar, bool) {
 	c.barCacheMu.Lock()
-	cached, ok := c.barCache[symbol][sessionKey(asOf)]
+	cached, ok := c.barCache[symbol][session]
 	c.barCacheMu.Unlock()
 
 	if !ok || !sameDate(cached.asOf, asOf) || len(cached.bars) < lookback {
@@ -231,21 +235,32 @@ func (c *ctx) cachedBars(symbol string, lookback int, asOf time.Time) ([]order.B
 }
 
 // storeBars caches the bars fetched for a symbol and session.
-func (c *ctx) storeBars(symbol string, asOf time.Time, bars []order.Bar) {
+func (c *ctx) storeBars(symbol string, asOf time.Time, session string, bars []order.Bar) {
 	c.barCacheMu.Lock()
 	if c.barCache[symbol] == nil {
 		c.barCache[symbol] = map[string]barCacheEntry{}
 	}
-	c.barCache[symbol][sessionKey(asOf)] = barCacheEntry{asOf: asOf, bars: bars}
+	c.barCache[symbol][session] = barCacheEntry{asOf: asOf, bars: bars}
 	// The anchor only moves forward, so a session older than this one
 	// will never be read again. Dropping it keeps the cache the size of
 	// the symbols in play rather than the size of the backtest.
 	for key := range c.barCache[symbol] {
-		if key < sessionKey(asOf) {
+		if key < session {
 			delete(c.barCache[symbol], key)
 		}
 	}
 	c.barCacheMu.Unlock()
+}
+
+// barsSortedByTimestamp reports whether a series is already in
+// chronological order.
+func barsSortedByTimestamp(bars []order.Bar) bool {
+	for i := 1; i < len(bars); i++ {
+		if bars[i].Timestamp.Before(bars[i-1].Timestamp) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *ctx) Constituents(etf string) ([]string, error) {

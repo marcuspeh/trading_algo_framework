@@ -19,8 +19,8 @@
 //     universe holds
 //
 // Everything the strategy reads comes from the market-data-service:
-// the daily bars and the exchange calendar. The service has to be
-// running:
+// the daily bars. The exchange calendar is the published NYSE
+// schedule. The service has to be running:
 //
 //	docker compose -f ../market-data-service/docker-compose.yml up -d
 //
@@ -39,7 +39,7 @@ import (
 	indicators "github.com/marcuspeh/indicators-go"
 	marketdata "github.com/marcuspeh/market-data-service/sdk/go"
 	"github.com/marcuspeh/trading-framework/app"
-	"github.com/marcuspeh/trading-framework/calendar"
+	"github.com/marcuspeh/trading-framework/calendar/published"
 	"github.com/marcuspeh/trading-framework/clients"
 	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/config"
@@ -313,10 +313,11 @@ func backtestWindow() (start, end time.Time) {
 }
 
 func main() {
-	// The market-data-service is the source of everything the strategy
-	// reads: the daily bars and the exchange calendar.
+	// The market-data-service is the source of the daily bars. A
+	// backtest can use the published NYSE calendar instead of asking
+	// the service about one date at a time.
 	md := marketdata.NewClient(marketDataURL())
-	cal := calendar.NewService(md)
+	cal := published.New()
 
 	// The market adapter serves the strategy and the fill model from
 	// the same cached series, so the two can never see different

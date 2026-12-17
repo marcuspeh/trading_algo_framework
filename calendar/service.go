@@ -36,7 +36,27 @@ type Service struct {
 	timeout time.Duration
 
 	mu    sync.Mutex
-	cache map[string]*marketdata.MarketCalendarResponse
+	cache map[dayKey]*marketdata.MarketCalendarResponse
+}
+
+// dayKey is a calendar day, used as the cache's key.
+//
+// A struct key avoids formatting the date into a string on every
+// lookup: a backtest asks the calendar about the same dates many times
+// while it walks its window.
+type dayKey struct {
+	year  int
+	month time.Month
+	day   int
+}
+
+func dayKeyOf(date time.Time) dayKey {
+	y, m, d := date.Date()
+	return dayKey{year: y, month: m, day: d}
+}
+
+func (k dayKey) String() string {
+	return fmt.Sprintf("%04d-%02d-%02d", k.year, int(k.month), k.day)
 }
 
 // Compile-time proof that the service satisfies the provider
@@ -49,7 +69,7 @@ func NewService(c CalendarSource) *Service {
 	return &Service{
 		client:  c,
 		timeout: DefaultServiceTimeout,
-		cache:   map[string]*marketdata.MarketCalendarResponse{},
+		cache:   map[dayKey]*marketdata.MarketCalendarResponse{},
 	}
 }
 
@@ -124,7 +144,7 @@ func (s *Service) describe(date time.Time) (*marketdata.MarketCalendarResponse, 
 		return nil, fmt.Errorf("calendar: nil market-data client")
 	}
 
-	key := dateKey(date)
+	key := dayKeyOf(date)
 	s.mu.Lock()
 	cached, ok := s.cache[key]
 	s.mu.Unlock()
@@ -139,22 +159,14 @@ func (s *Service) describe(date time.Time) (*marketdata.MarketCalendarResponse, 
 	if err != nil {
 		return nil, fmt.Errorf("calendar: market-data service: %w", err)
 	}
-	if got := resp.DateOnly(); got != key {
-		return nil, fmt.Errorf("calendar: market-data service answered for %s, asked about %s", got, key)
+	if got := resp.DateOnly(); got != key.String() {
+		return nil, fmt.Errorf("calendar: market-data service answered for %s, asked about %s", got, key.String())
 	}
 
 	s.mu.Lock()
 	s.cache[key] = resp
 	s.mu.Unlock()
 	return resp, nil
-}
-
-// dateKey is the calendar day of the date as written, in YYYY-MM-DD
-// form. The date is taken as written rather than converted, matching
-// the rest of the package.
-func dateKey(date time.Time) string {
-	y, m, d := date.Date()
-	return fmt.Sprintf("%04d-%02d-%02d", y, int(m), d)
 }
 
 // serviceDate is the date to ask the service about.

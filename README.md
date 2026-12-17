@@ -47,7 +47,7 @@ func rebalance(ctx job.Context, date time.Time) ([]order.Order, error) {
 
 func main() {
     a := app.NewApp(
-        app.WithCalendarProvider(calendar.NewService(marketdata.NewClient("http://localhost:8001"))),
+        app.WithCalendarProvider(published.New()),
         app.WithBacktest(app.BacktestConfig{
             Start:        time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC),
             End:          time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC),
@@ -221,7 +221,7 @@ a := app.NewApp(
 )
 ```
 
-It covers 2023 through 2029 and refuses the years it has no data for, so a
+It covers 2005 through 2029 and refuses the years it has no data for, so a
 test that wanders outside that range fails loudly rather than being answered
 by a guess. A live strategy should use `calendar.NewService` instead, so it
 trades on the exchange's current schedule.
