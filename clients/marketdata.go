@@ -527,16 +527,31 @@ func (m *Market) store(symbol string, fetched []order.Bar, needFrom, needTo, ses
 	merged := mergeBars(cached, fetched)
 
 	m.cache[symbol] = merged
+
+	// A symbol whose history stops before the session has no bar for
+	// the session, even though the request reached past it into settled
+	// dates. Recording the range keeps every later session - and every
+	// mark-to-market pass - from asking for it again.
+	lastAtOrAfterSession := false
+	if len(fetched) > 0 {
+		sy, sm, sd := session.Date()
+		lastAtOrAfterSession = compareDay(fetched[len(fetched)-1].Timestamp, sy, sm, sd) >= 0
+	}
+
 	// The covered range ends at the last bar the service actually
 	// returned, not at the end of the request. A session whose bar has
 	// not been published yet is then still outstanding, and the next
 	// request asks for it again.
 	switch {
+	case len(fetched) > 0 && !lastAtOrAfterSession && needTo.After(session):
+		// The service was asked past the session and returned no bar
+		// from the session on: the symbol stopped trading (or has no
+		// data for the session). The range is recorded so it is not
+		// asked for again; the range beyond it is asked for once the
+		// window reaches it.
+		m.coverage[symbol] = mergeCoverage(entry, needFrom, needTo)
 	case len(fetched) > 0:
 		m.coverage[symbol] = mergeCoverage(entry, needFrom, fetched[len(fetched)-1].Timestamp)
-	case len(cached) > 0 && entry != nil:
-		// The service had nothing new; leave the coverage as it was.
-		m.coverage[symbol] = entry
 	case needTo.After(session):
 		// The service has answered for a range that reaches beyond the
 		// session and holds no bar for this symbol: the symbol has not
@@ -544,6 +559,9 @@ func (m *Market) store(symbol string, fetched []order.Bar, needFrom, needTo, ses
 		// for again. The range beyond it is asked for once the window
 		// reaches it, so the first bar is still found.
 		m.coverage[symbol] = mergeCoverage(entry, needFrom, needTo)
+	case len(cached) > 0 && entry != nil:
+		// The service had nothing new; leave the coverage as it was.
+		m.coverage[symbol] = entry
 	}
 	// Otherwise nothing is recorded: the range has not been answered
 	// for, and the next request has to try again.

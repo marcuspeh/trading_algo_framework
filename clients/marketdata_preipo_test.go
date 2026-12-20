@@ -22,6 +22,10 @@ import (
 type ipoService struct {
 	dates []time.Time
 
+	// stopped holds the last session a symbol traded on, for a symbol
+	// whose history ends before the simulated sessions.
+	stopped map[string]time.Time
+
 	mu    sync.Mutex
 	calls int
 }
@@ -59,8 +63,12 @@ func (s *ipoService) GetConstituents(ctx context.Context, symbol string, date ti
 // requested window.
 func (s *ipoService) bars(ticker string, from, to time.Time) []marketdata.Bar {
 	out := []marketdata.Bar{}
+	last, ok := s.stopped[ticker]
 	for _, d := range s.dates {
 		if dayNumber(d) < dayNumber(from) || dayNumber(d) > dayNumber(to) {
+			continue
+		}
+		if ok && dayNumber(d) > dayNumber(last) {
 			continue
 		}
 		out = append(out, marketdata.Bar{
@@ -96,6 +104,37 @@ func TestMarket_APreIPOSymbolIsNotAskedForOnEverySession(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		asOf := start.AddDate(0, 0, i)
 		if _, err := m.BarsBatch(context.Background(), []string{"IPO"}, 5, asOf); err != nil {
+			t.Fatalf("%s: err=%v", asOf.Format("2006-01-02"), err)
+		}
+	}
+
+	if got := svc.callCount(); got != 1 {
+		t.Errorf("the service was asked %d times for 25 sessions of one chunk, want 1", got)
+	}
+}
+
+// A symbol whose history ends must not be asked for the same chunk of
+// history on every session.
+//
+// An acquired, renamed or delisted name has bars that stop before the
+// session. The adapter used to treat everything past its last bar as
+// unanswered, and asked the service for it again on every session - and
+// on every mark-to-market slot when the name was held.
+func TestMarket_ASymbolThatStoppedTradingIsNotAskedForOnEverySession(t *testing.T) {
+	last := time.Date(2024, 1, 10, 0, 0, 0, 0, clock.NYSE)
+	dates := []time.Time{}
+	for d := time.Date(2024, 1, 2, 0, 0, 0, 0, clock.NYSE); !d.After(last); d = d.AddDate(0, 0, 1) {
+		dates = append(dates, d)
+	}
+
+	svc := &ipoService{dates: dates, stopped: map[string]time.Time{"OLD": last}}
+	m := clients.NewMarket(svc, everyDayCalendar()).
+		WithHorizon(time.Date(2030, 1, 1, 0, 0, 0, 0, clock.NYSE))
+
+	start := last.AddDate(0, 0, 1)
+	for i := 0; i < 25; i++ {
+		asOf := start.AddDate(0, 0, i)
+		if _, err := m.BarsBatch(context.Background(), []string{"OLD"}, 5, asOf); err != nil {
 			t.Fatalf("%s: err=%v", asOf.Format("2006-01-02"), err)
 		}
 	}
