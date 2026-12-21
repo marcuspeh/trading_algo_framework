@@ -218,6 +218,8 @@ func (r *Registry) forward(symbol string, side order.Side, f Fill) {
 		Price:      f.Price,
 		Time:       time.Now(),
 		Commission: f.Commission,
+		OrderRef:   f.OrderRef,
+		ExternalID: f.ExecID,
 	})
 }
 

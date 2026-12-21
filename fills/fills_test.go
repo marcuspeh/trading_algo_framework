@@ -155,6 +155,89 @@ func TestHandler_RejectsAMalformedPayload(t *testing.T) {
 	}
 }
 
+// fillSink keeps the fills the registry forwards.
+type fillSink struct {
+	mu    sync.Mutex
+	fills []order.Fill
+}
+
+func (s *fillSink) OnFill(f order.Fill) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fills = append(s.fills, f)
+}
+
+func (s *fillSink) all() []order.Fill {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]order.Fill(nil), s.fills...)
+}
+
+// A fill matched by its permanent id carries the broker's exec id and
+// the order's reference through to the sink.
+func TestHandler_ForwardsOrderRefAndExternalID(t *testing.T) {
+	reg := fills.NewRegistry()
+	reg.Record(4242, order.Order{ID: "abc", Symbol: "AAPL", Side: order.Buy, Quantity: 10})
+	sink := &fillSink{}
+	reg.WithSink(sink)
+
+	log := &capture{}
+	srv := httptest.NewServer(reg.Handler(log))
+	defer srv.Close()
+
+	resp := post(t, srv.URL, `{"permId":4242,"orderRef":"abc","execId":"0001","fillPrice":150.25,"fillQty":10}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d want 200", resp.StatusCode)
+	}
+
+	fills := sink.all()
+	if len(fills) != 1 {
+		t.Fatalf("forwarded fills=%d want 1", len(fills))
+	}
+	got := fills[0]
+	if got.OrderRef != "abc" {
+		t.Errorf("OrderRef=%q want abc", got.OrderRef)
+	}
+	if got.ExternalID != "0001" {
+		t.Errorf("ExternalID=%q want 0001", got.ExternalID)
+	}
+}
+
+// A bracket's exit leg is matched by reference, and its forwarded fill
+// carries that reference and the leg's exec id.
+func TestHandler_ForwardsABracketExitLegsIdentity(t *testing.T) {
+	reg := fills.NewRegistry()
+	reg.Record(111, order.Order{ID: "bracket-ref", Symbol: "AAPL", Side: order.Buy, Quantity: 10})
+	sink := &fillSink{}
+	reg.WithSink(sink)
+
+	log := &capture{}
+	srv := httptest.NewServer(reg.Handler(log))
+	defer srv.Close()
+
+	resp := post(t, srv.URL, `{"permId":999,"orderRef":"bracket-ref","execId":"0002","fillPrice":120,"fillQty":10}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d want 200", resp.StatusCode)
+	}
+
+	fills := sink.all()
+	if len(fills) != 1 {
+		t.Fatalf("forwarded fills=%d want 1", len(fills))
+	}
+	got := fills[0]
+	if got.Side != order.Sell {
+		t.Errorf("Side=%v want SELL", got.Side)
+	}
+	if got.OrderRef != "bracket-ref" {
+		t.Errorf("OrderRef=%q want bracket-ref", got.OrderRef)
+	}
+	if got.ExternalID != "0002" {
+		t.Errorf("ExternalID=%q want 0002", got.ExternalID)
+	}
+}
+
 // The server takes the fill reports the broker posts.
 func TestServer_ReceivesAFill(t *testing.T) {
 	reg := fills.NewRegistry()

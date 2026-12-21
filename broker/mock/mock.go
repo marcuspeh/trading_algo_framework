@@ -95,6 +95,10 @@ type Mock struct {
 	nextID int
 	orders map[int]*restingOrder
 
+	// fillSeq numbers the fills a run books, so a backtest emits a
+	// deterministic external id for each fill. It is guarded by mu.
+	fillSeq int
+
 	// byKey maps an idempotency key to the order it produced, so a
 	// repeated submission returns the first response - the same thing
 	// a real broker does.
@@ -245,7 +249,7 @@ func (m *Mock) PlaceMarketOrder(ctx context.Context, req broker.MarketOrderReque
 	side := sideOf(req.Action)
 	qty := float64(req.TotalQuantity)
 	fillPrice := m.applySlippage(price, side)
-	m.bookFill(id, req.Contract.Symbol, side, qty, fillPrice, price, session)
+	m.bookFill(id, fillOrderRef(id, req.OrderRef), req.Contract.Symbol, side, qty, fillPrice, price, session)
 
 	return &broker.OrderResponse{OrderId: id, Status: "Filled"}, nil
 }
@@ -270,6 +274,7 @@ func (m *Mock) PlaceLimitOrder(ctx context.Context, req broker.LimitOrderRequest
 	resting := &restingOrder{
 		id: id,
 		order: order.Order{
+			ID:       fillOrderRef(id, req.OrderRef),
 			Symbol:   req.Contract.Symbol,
 			Side:     sideOf(req.Action),
 			Quantity: float64(req.TotalQuantity),
@@ -310,6 +315,7 @@ func (m *Mock) PlaceBracketOrder(ctx context.Context, req broker.BracketOrderReq
 	m.orders[id] = &restingOrder{
 		id: id,
 		order: order.Order{
+			ID:       fillOrderRef(id, req.OrderRef),
 			Symbol:   req.Contract.Symbol,
 			Side:     sideOf(req.Action),
 			Quantity: float64(req.TotalQuantity),
@@ -583,7 +589,7 @@ func (m *Mock) applyFill(o *restingOrder, bar order.Bar, session time.Time) {
 	price := o.fillPrice(bar)
 	qty := float64(o.quantity)
 
-	m.bookFill(o.id, o.order.Symbol, o.side, qty, price, bar.Close, session)
+	m.bookFill(o.id, o.order.ID, o.order.Symbol, o.side, qty, price, bar.Close, session)
 }
 
 // bookFill records a fill in the portfolio and logs it.
@@ -591,11 +597,20 @@ func (m *Mock) applyFill(o *restingOrder, bar order.Bar, session time.Time) {
 // The log carries the session the fill happened in, because the log
 // line's own timestamp is the wall clock - which says nothing about
 // when a backtest filled.
-func (m *Mock) bookFill(id int, symbol string, side order.Side, qty, price, mark float64, session time.Time) {
+//
+// The fill carries the order's reference and a deterministic synthetic
+// external id, bt:<ref>:<seq>, so replaying a backtest produces the
+// same fill identities. An order without a reference falls back to a
+// synthetic one derived from its broker order id.
+func (m *Mock) bookFill(id int, orderRef, symbol string, side order.Side, qty, price, mark float64, session time.Time) {
 	m.portfolio.ApplyFill(symbol, side, qty, price)
 	m.portfolio.MarkPrice(symbol, mark)
 	fee := m.chargeFee(qty)
 	m.fillPrices[id] = price
+
+	m.fillSeq++
+	orderRef = fillOrderRef(id, orderRef)
+	externalID := fmt.Sprintf("bt:%s:%d", orderRef, m.fillSeq)
 
 	m.logger.Info("order filled",
 		"id", id,
@@ -614,8 +629,23 @@ func (m *Mock) bookFill(id int, symbol string, side order.Side, qty, price, mark
 			Price:      price,
 			Time:       session,
 			Commission: fee,
+			OrderRef:   orderRef,
+			ExternalID: externalID,
 		})
 	}
+}
+
+// fillOrderRef returns the order's strategy reference, or a synthetic
+// one derived from its broker order id when it carries none.
+//
+// The reference is resolved once, when the order is placed, so a
+// bracket's protective legs inherit the same synthetic reference as its
+// entry.
+func fillOrderRef(id int, ref string) string {
+	if ref == "" {
+		return fmt.Sprintf("mock-%d", id)
+	}
+	return ref
 }
 
 // FillPrice returns the price an order filled at.
@@ -655,6 +685,7 @@ func (m *Mock) armProtectiveLegs(parent *restingOrder, session time.Time) {
 	// The legs are first evaluated against the session that closes
 	// after the entry filled.
 	evaluableFrom := m.nextSessionToClose(m.session.Close(session))
+	legRef := fillOrderRef(parent.id, parent.order.ID)
 
 	arm := func(limit float64, kind orderKind) {
 		if limit <= 0 {
@@ -665,6 +696,7 @@ func (m *Mock) armProtectiveLegs(parent *restingOrder, session time.Time) {
 		m.orders[id] = &restingOrder{
 			id: id,
 			order: order.Order{
+				ID:       legRef,
 				Symbol:   parent.order.Symbol,
 				Side:     opposite(parent.side),
 				Quantity: float64(parent.quantity),

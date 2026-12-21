@@ -3,6 +3,7 @@ package mock_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -624,6 +625,204 @@ func TestMock_AMarketFillIsLogged(t *testing.T) {
 		if !strings.Contains(log.lines[0], want) {
 			t.Errorf("fill log = %q want it to contain %q", log.lines[0], want)
 		}
+	}
+}
+
+// fillSink keeps the fills the mock books.
+type fillSink struct {
+	fills []order.Fill
+}
+
+func (s *fillSink) OnFill(f order.Fill) {
+	s.fills = append(s.fills, f)
+}
+
+func (s *fillSink) all() []order.Fill {
+	return append([]order.Fill(nil), s.fills...)
+}
+
+// replayMockFills runs a fixed sequence of market, limit and bracket
+// orders through a fresh mock and returns the fills it booked.
+func replayMockFills(t *testing.T) []order.Fill {
+	t.Helper()
+
+	at := time.Date(2024, 1, 3, 16, 0, 0, 0, calendar.NYSE)
+	p := portfolio.NewBacktest(100_000)
+	sink := &fillSink{}
+	m := mock.New(mock.Config{
+		Portfolio: p,
+		Bars: bars{
+			"2024-01-03": {Timestamp: day(2024, 1, 3), Open: 100, High: 210, Low: 195, Close: 205},
+			"2024-01-04": {Timestamp: day(2024, 1, 4), Open: 100, High: 105, Low: 96, Close: 100},
+			"2024-01-05": {Timestamp: day(2024, 1, 5), Open: 100, High: 102, Low: 80, Close: 90},
+		},
+		Session: session(t, at),
+		Fills:   sink,
+	})
+
+	ctx := context.Background()
+	if _, err := m.PlaceMarketOrder(ctx, broker.MarketOrderRequest{
+		OrderRequest: broker.OrderRequest{
+			Contract:      broker.Contract{Symbol: "AAPL"},
+			Action:        "BUY",
+			TotalQuantity: 10,
+			OrderRef:      "mkt-1",
+		},
+	}, "key-mkt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.PlaceLimitOrder(ctx, broker.LimitOrderRequest{
+		OrderRequest: broker.OrderRequest{
+			Contract:      broker.Contract{Symbol: "AAPL"},
+			Action:        "BUY",
+			TotalQuantity: 5,
+			OrderRef:      "lim-1",
+		},
+		LmtPrice: 96,
+		TIF:      "GTC",
+	}, "key-lim"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.PlaceBracketOrder(ctx, broker.BracketOrderRequest{
+		OrderRequest: broker.OrderRequest{
+			Contract:      broker.Contract{Symbol: "AAPL"},
+			Action:        "BUY",
+			TotalQuantity: 10,
+			OrderRef:      "brk-1",
+		},
+		LmtPrice:  102,
+		TPPrice:   120,
+		SLPrice:   95,
+		ParentTIF: "GTC",
+	}, "key-brk"); err != nil {
+		t.Fatal(err)
+	}
+
+	m.AdvanceSession(day(2024, 1, 4))
+	m.AdvanceSession(day(2024, 1, 5))
+	return sink.all()
+}
+
+// Every fill carries the order's reference and a deterministic
+// synthetic external id, including a bracket's protective leg, and a
+// replay books the same fills.
+func TestMock_FillsCarryDeterministicIdentity(t *testing.T) {
+	first := replayMockFills(t)
+	want := []struct {
+		ref  string
+		ext  string
+		side order.Side
+	}{
+		{"mkt-1", "bt:mkt-1:1", order.Buy},
+		{"lim-1", "bt:lim-1:2", order.Buy},
+		{"brk-1", "bt:brk-1:3", order.Buy},
+		{"brk-1", "bt:brk-1:4", order.Sell},
+	}
+	if len(first) != len(want) {
+		t.Fatalf("fills=%d want %d: %+v", len(first), len(want), first)
+	}
+	for i, w := range want {
+		got := first[i]
+		if got.OrderRef != w.ref || got.ExternalID != w.ext || got.Side != w.side {
+			t.Errorf("fill %d = %+v, want ref=%q ext=%q side=%v", i, got, w.ref, w.ext, w.side)
+		}
+	}
+
+	second := replayMockFills(t)
+	if !reflect.DeepEqual(first, second) {
+		t.Errorf("replay booked different fills:\nfirst:  %+v\nsecond: %+v", first, second)
+	}
+}
+
+// An order without a reference gets a synthetic one derived from its
+// broker order id.
+func TestMock_FillOrderRefFallsBackToOrderID(t *testing.T) {
+	at := time.Date(2024, 1, 3, 16, 0, 0, 0, calendar.NYSE)
+	p := portfolio.NewBacktest(10_000)
+	sink := &fillSink{}
+	m := mock.New(mock.Config{
+		Portfolio: p,
+		Bars: bars{
+			"2024-01-03": {Timestamp: day(2024, 1, 3), Open: 100, High: 210, Low: 195, Close: 205},
+		},
+		Session: session(t, at),
+		Fills:   sink,
+	})
+
+	res, err := m.PlaceMarketOrder(context.Background(), broker.MarketOrderRequest{
+		OrderRequest: broker.OrderRequest{
+			Contract:      broker.Contract{Symbol: "AAPL"},
+			Action:        "BUY",
+			TotalQuantity: 10,
+		},
+	}, "key-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fills := sink.all()
+	if len(fills) != 1 {
+		t.Fatalf("fills=%d want 1", len(fills))
+	}
+	wantRef := fmt.Sprintf("mock-%d", res.OrderId)
+	if fills[0].OrderRef != wantRef {
+		t.Errorf("OrderRef=%q want %q", fills[0].OrderRef, wantRef)
+	}
+	wantExt := fmt.Sprintf("bt:%s:1", wantRef)
+	if fills[0].ExternalID != wantExt {
+		t.Errorf("ExternalID=%q want %q", fills[0].ExternalID, wantExt)
+	}
+}
+
+// A bracket submitted without a reference resolves one synthetic
+// reference from its parent id, and its protective leg carries the
+// same reference. Replaying it books the same fills.
+func TestMock_BracketWithoutOrderRefSharesSyntheticRef(t *testing.T) {
+	run := func() (int, []order.Fill) {
+		at := time.Date(2024, 1, 3, 16, 0, 0, 0, calendar.NYSE)
+		p := portfolio.NewBacktest(10_000)
+		sink := &fillSink{}
+		m := mock.New(mock.Config{
+			Portfolio: p,
+			Bars: bars{
+				"2024-01-04": {Timestamp: day(2024, 1, 4), Open: 100, High: 105, Low: 96, Close: 100},
+				"2024-01-05": {Timestamp: day(2024, 1, 5), Open: 100, High: 102, Low: 80, Close: 90},
+			},
+			Session: session(t, at),
+			Fills:   sink,
+		})
+		res, err := m.PlaceBracketOrder(context.Background(), broker.BracketOrderRequest{
+			OrderRequest: broker.OrderRequest{
+				Contract:      broker.Contract{Symbol: "AAPL"},
+				Action:        "BUY",
+				TotalQuantity: 10,
+			},
+			LmtPrice:  102,
+			TPPrice:   120,
+			SLPrice:   95,
+			ParentTIF: "GTC",
+		}, "key-brk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.AdvanceSession(day(2024, 1, 4))
+		m.AdvanceSession(day(2024, 1, 5))
+		return res.ParentOrderId, sink.all()
+	}
+
+	parentID, first := run()
+	wantRef := fmt.Sprintf("mock-%d", parentID)
+	if len(first) != 2 {
+		t.Fatalf("fills=%d want 2: %+v", len(first), first)
+	}
+	for i, got := range first {
+		wantExt := fmt.Sprintf("bt:%s:%d", wantRef, i+1)
+		if got.OrderRef != wantRef || got.ExternalID != wantExt {
+			t.Errorf("fill %d = %+v, want ref=%q ext=%q", i, got, wantRef, wantExt)
+		}
+	}
+	if _, second := run(); !reflect.DeepEqual(first, second) {
+		t.Errorf("replay booked different fills:\nfirst:  %+v\nsecond: %+v", first, second)
 	}
 }
 

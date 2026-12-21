@@ -119,6 +119,16 @@ type Fill struct {
 
 	// Commission is what the broker charged for it.
 	Commission float64
+
+	// OrderRef is the strategy's correlation id for the order that
+	// filled (order.Order.ID). A bracket's exit legs carry the entry's
+	// reference.
+	OrderRef string
+
+	// ExternalID identifies the fill at the broker: the broker's
+	// execution id for a live fill, or a deterministic synthetic id
+	// for a backtest fill.
+	ExternalID string
 }
 
 // FillSink receives the fills of a run.
