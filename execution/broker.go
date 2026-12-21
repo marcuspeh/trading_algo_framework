@@ -17,8 +17,9 @@ import (
 // order.Order into a market, limit or bracket request - happens here,
 // once, so both modes send the same thing.
 type Broker struct {
-	client Client
-	fills  *fills.Registry
+	client    Client
+	fills     *fills.Registry
+	orderSink order.OrderSink
 }
 
 // NewBroker returns an Executor that submits to the given broker.
@@ -35,6 +36,26 @@ func NewBroker(c Client) *Broker {
 func (e *Broker) WithFills(reg *fills.Registry) *Broker {
 	e.fills = reg
 	return e
+}
+
+// WithOrderSink reports every order the executor submits to a sink.
+//
+// The hook fires after the order is validated and immediately before
+// the broker call, so a fill can never arrive before the sink has seen
+// the order that produced it. A panic in a directly attached sink
+// propagates and prevents the broker submission; wrap sinks in
+// MultiSink for panic isolation. The sink is optional: without one the
+// executor still submits.
+func (e *Broker) WithOrderSink(sink order.OrderSink) *Broker {
+	e.orderSink = sink
+	return e
+}
+
+// announce tells the order sink about an order about to be submitted.
+func (e *Broker) announce(o order.Order) {
+	if e.orderSink != nil {
+		e.orderSink.OnOrder(o)
+	}
 }
 
 // Client returns the broker the executor submits to.
@@ -97,6 +118,7 @@ func (e *Broker) Submit(ctx context.Context, o order.Order) (order.Result, error
 			return order.Result{}, fmt.Errorf(
 				"executor: a bracket's take-profit and stop-loss must bracket the limit price")
 		}
+		e.announce(o)
 		res, err := e.client.PlaceBracketOrder(ctx, broker.BracketOrderRequest{
 			OrderRequest: base,
 			LmtPrice:     *o.Limit,
@@ -114,6 +136,7 @@ func (e *Broker) Submit(ctx context.Context, o order.Order) (order.Result, error
 		return e.result(res.ParentOrderId), nil
 
 	case o.Type == order.Market:
+		e.announce(o)
 		res, err := e.client.PlaceMarketOrder(ctx, broker.MarketOrderRequest{OrderRequest: base}, key)
 		if err != nil {
 			return order.Result{}, err
@@ -128,6 +151,7 @@ func (e *Broker) Submit(ctx context.Context, o order.Order) (order.Result, error
 		if o.Limit == nil || *o.Limit <= 0 {
 			return order.Result{}, fmt.Errorf("executor: limit order requires a positive price")
 		}
+		e.announce(o)
 		res, err := e.client.PlaceLimitOrder(ctx, broker.LimitOrderRequest{
 			OrderRequest: base,
 			LmtPrice:     *o.Limit,

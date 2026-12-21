@@ -138,3 +138,14 @@ type Fill struct {
 type FillSink interface {
 	OnFill(f Fill)
 }
+
+// OrderSink receives the orders a run submits.
+//
+// It is called before the order reaches the broker, so a fill can never
+// arrive before the sink has seen the order that produced it. A panic
+// in a sink attached directly to the executor propagates and prevents
+// the broker submission; wrap sinks in MultiSink for panic isolation.
+// It is optional everywhere it appears.
+type OrderSink interface {
+	OnOrder(o Order)
+}
