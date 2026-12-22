@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/marcuspeh/trading-framework/backtest"
@@ -16,9 +17,11 @@ import (
 	"github.com/marcuspeh/trading-framework/job"
 	"github.com/marcuspeh/trading-framework/live"
 	"github.com/marcuspeh/trading-framework/market"
+	"github.com/marcuspeh/trading-framework/order"
 	"github.com/marcuspeh/trading-framework/portfolio"
 	"github.com/marcuspeh/trading-framework/risk"
 	"github.com/marcuspeh/trading-framework/tearsheet"
+	"github.com/marcuspeh/trading-framework/tracker"
 	"github.com/marcuspeh/trading-framework/universe"
 )
 
@@ -185,14 +188,122 @@ func (a *App) resolveBacktest() error {
 		Commission:         cfg.Commission,
 		CommissionPerShare: cfg.CommissionPerShare,
 		Logger:             a.logger,
-		Fills:              a.tearsheet,
+		Fills:              a.fillSink(),
 	})
 	a.btBroker = mockBroker
-	a.executor = execution.NewBroker(mockBroker)
+	exec := execution.NewBroker(mockBroker)
+	if a.trackerEnabled() {
+		exec.WithOrderSink(order.NewMultiSink(a.trackerAdapter))
+	}
+	a.executor = exec
 	if a.risk == nil {
 		a.risk = risk.NewBasic()
 	}
 	return nil
+}
+
+// fillSink returns the sink the run's fills are fanned out to: the
+// tearsheet, plus the tracker adapter when one is attached and
+// enabled.
+func (a *App) fillSink() order.FillSink {
+	if a.trackerEnabled() {
+		return order.NewMultiSink(a.tearsheet, a.trackerAdapter)
+	}
+	return a.tearsheet
+}
+
+// trackerEnabled reports whether an active tracker adapter is attached.
+func (a *App) trackerEnabled() bool {
+	return a.trackerAdapter != nil && a.trackerAdapter.Enabled()
+}
+
+// startTracker upserts the tracker metadata and seeds positions at run
+// start. The wait is bounded so an unreachable tracker never blocks
+// trading for long; a failure is logged and fills are dropped until
+// the adapter is ready.
+func (a *App) startTracker(ctx context.Context, info tracker.RunInfo) {
+	if !a.trackerEnabled() {
+		return
+	}
+	a.trackerAdapter.WithRunInfo(info)
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := a.trackerAdapter.Start(sctx); err != nil {
+		a.logger.Warn("tracker start failed", "err", err.Error())
+	}
+}
+
+// closeTracker drains and closes the tracker adapter at run end.
+func (a *App) closeTracker() {
+	if a.trackerAdapter == nil {
+		return
+	}
+	if err := a.trackerAdapter.Close(); err != nil {
+		a.logger.Warn("tracker close failed", "err", err.Error())
+	}
+}
+
+// trackerMeta builds the adapter's metadata payload: the run-specific
+// extra fields plus a snapshot of the strategy configuration when the
+// config client can enumerate its keys.
+func (a *App) trackerMeta(extra map[string]any) map[string]any {
+	meta := map[string]any{}
+	for k, v := range extra {
+		meta[k] = v
+	}
+	if snap := a.configSnapshot(); snap != nil {
+		meta["config"] = snap
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	return meta
+}
+
+// configSnapshot reads every configured key when the config client
+// supports enumerating them.
+func (a *App) configSnapshot() map[string]string {
+	lister, ok := a.config.(interface{ Keys() []string })
+	if !ok {
+		return nil
+	}
+	keys := lister.Keys()
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, err := a.config.Get(k); err == nil {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// liveBrokerAccount asks the broker for the account identifier. It is
+// optional metadata: a broker that cannot answer yields an empty value
+// (and a derived tracker key without the account) rather than failing
+// the run; the degrade is logged as a warning.
+func (a *App) liveBrokerAccount(ctx context.Context) string {
+	if a.liveCfg == nil || a.liveCfg.Broker == nil || ctx.Err() != nil {
+		return ""
+	}
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	nav, err := a.liveCfg.Broker.GetAccountNAV(qctx)
+	if err != nil {
+		a.logger.Warn("tracker: broker account unavailable; using derived tracker key",
+			"err", err.Error())
+		return ""
+	}
+	if nav == nil {
+		a.logger.Warn("tracker: broker account unavailable; using derived tracker key",
+			"reason", "empty broker response")
+		return ""
+	}
+	account := strings.TrimSpace(nav.Account)
+	if account == "" {
+		a.logger.Warn("tracker: broker account unavailable; using derived tracker key",
+			"reason", "empty account")
+	}
+	return account
 }
 
 // filePrefix names the strategy in the tear sheet's file name.
@@ -272,8 +383,12 @@ func (a *App) resolveLive() error {
 
 	// The registry remembers the orders the executor places, so the
 	// fills the broker reports later can be named.
-	a.fills = fills.NewRegistry().WithSink(a.tearsheet)
-	a.executor = execution.NewBroker(cfg.Broker).WithFills(a.fills)
+	a.fills = fills.NewRegistry().WithSink(a.fillSink())
+	exec := execution.NewBroker(cfg.Broker).WithFills(a.fills)
+	if a.trackerEnabled() {
+		exec.WithOrderSink(order.NewMultiSink(a.trackerAdapter))
+	}
+	a.executor = exec
 	if a.risk == nil {
 		a.risk = risk.NewBasic()
 	}
@@ -327,6 +442,24 @@ func (a *App) runBacktest(parent context.Context) error {
 	a.positionClockForWarmup()
 	if err := a.runWarmup(ctx); err != nil {
 		return fmt.Errorf("app: warmup: %w", err)
+	}
+
+	if a.trackerEnabled() {
+		ended := a.backtestCfg.End
+		a.startTracker(parent, tracker.RunInfo{
+			Mode:         "backtest",
+			Name:         a.strategyID,
+			StrategyName: a.strategyID,
+			BaseCurrency: a.tearsheetCurrency,
+			StartedAt:    a.backtestCfg.Start,
+			EndedAt:      &ended,
+			Meta: a.trackerMeta(map[string]any{
+				"backtest_range": map[string]string{
+					"start": a.backtestCfg.Start.UTC().Format(time.RFC3339),
+					"end":   a.backtestCfg.End.UTC().Format(time.RFC3339),
+				},
+			}),
+		})
 	}
 
 	a.logger.Info("backtest start",
@@ -471,6 +604,18 @@ func (a *App) runLive(parent context.Context) error {
 	// question.
 	if err := a.runWarmup(ctx); err != nil {
 		return fmt.Errorf("app: warmup: %w", err)
+	}
+
+	if a.trackerEnabled() {
+		a.startTracker(parent, tracker.RunInfo{
+			Mode:          "live",
+			Name:          a.strategyID,
+			StrategyName:  a.strategyID,
+			BrokerAccount: a.liveBrokerAccount(parent),
+			BaseCurrency:  a.tearsheetCurrency,
+			StartedAt:     a.clock.Now().UTC(),
+			Meta:          a.trackerMeta(nil),
+		})
 	}
 
 	a.logger.Info("live start")

@@ -25,6 +25,7 @@ import (
 	"github.com/marcuspeh/trading-framework/portfolio"
 	"github.com/marcuspeh/trading-framework/risk"
 	"github.com/marcuspeh/trading-framework/tearsheet"
+	"github.com/marcuspeh/trading-framework/tracker"
 	"github.com/marcuspeh/trading-framework/universe"
 )
 
@@ -97,6 +98,10 @@ type App struct {
 	// tearsheetStore keeps the run's history, so it outlives the
 	// process that recorded it.
 	tearsheetStore tearsheet.Store
+
+	// trackerAdapter, when enabled, receives orders and fills alongside
+	// the run's existing sinks and pushes them to the trade tracker.
+	trackerAdapter *tracker.Adapter
 
 	// logFileErr is why the log file could not be opened. Run returns
 	// it: an Option cannot.
@@ -235,6 +240,24 @@ func WithStrategyID(id string) Option {
 // read as the history of another.
 func WithTearsheetStore(store tearsheet.Store) Option {
 	return func(a *App) { a.tearsheetStore = store }
+}
+
+// WithTracker attaches a trade tracker adapter.
+//
+// The adapter is fanned out alongside the run's existing sinks (the
+// tearsheet and, in live mode, the fills registry) and receives every
+// submitted order as an intent. At run start the App upserts the
+// tracker metadata and seeds open positions; at run end it drains and
+// closes the adapter.
+//
+// Passing nil, or an adapter whose TRACKER_URL is empty (disabled), is
+// a no-op: no sinks are wrapped and no network calls are made.
+//
+// Backtests derive a unique tracker key per run unless the adapter's
+// RunID or TrackerKey is set explicitly; set one to replay a backtest
+// against the same tracker.
+func WithTracker(adapter *tracker.Adapter) Option {
+	return func(a *App) { a.trackerAdapter = adapter }
 }
 
 // WithLogFile creates a TXT-file logger.
@@ -396,6 +419,11 @@ func (a *App) RunContext(ctx context.Context) (err error) {
 		}
 		err = fmt.Errorf("app: %w", perr)
 	}()
+
+	// The tracker queue is drained when the run ends, on the error path
+	// as well as the successful one - including an early resolve
+	// failure, which must not leak an enabled adapter's SDK worker.
+	defer a.closeTracker()
 
 	if err := a.resolve(); err != nil {
 		return err
