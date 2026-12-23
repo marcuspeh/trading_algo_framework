@@ -9,7 +9,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/marcuspeh/go-tools/util"
 	"github.com/marcuspeh/trading-framework/broker"
 	"github.com/marcuspeh/trading-framework/calendar"
 	"github.com/marcuspeh/trading-framework/clock"
@@ -145,8 +144,8 @@ func New(cfg Config) (*Engine, error) {
 		executor:     cfg.Executor,
 		risk:         cfg.Risk,
 		logger:       cfg.Logger,
-		start:        util.GetDay(cfg.Start),
-		end:          util.GetDay(cfg.End),
+		start:        getDay(cfg.Start),
+		end:          getDay(cfg.End),
 		isTradingDay: isTradingDay,
 		session:      session,
 		broker:       cfg.Broker,
@@ -411,4 +410,8 @@ func (e *Engine) observeMark(symbol string, price float64) {
 		return
 	}
 	e.observer.OnMark(symbol, price)
+}
+
+func getDay(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }

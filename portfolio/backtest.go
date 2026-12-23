@@ -4,7 +4,6 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/marcuspeh/go-tools/util"
 	"github.com/marcuspeh/trading-framework/order"
 )
 
@@ -48,13 +47,12 @@ func (p *Backtest) Position(symbol string) order.Position {
 func (p *Backtest) Positions() []order.Position {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	all := make([]order.Position, 0, len(p.positions))
+	out := make([]order.Position, 0, len(p.positions))
 	for _, pos := range p.positions {
-		all = append(all, pos)
+		if pos.Quantity != 0 {
+			out = append(out, pos)
+		}
 	}
-	out := util.Filter(all, func(pos order.Position, _ int) bool {
-		return pos.Quantity != 0
-	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
 	return out
 }
