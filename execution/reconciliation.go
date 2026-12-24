@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/marcuspeh/go-tools/goroutine"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/marcuspeh/trading-framework/broker"
 	"github.com/marcuspeh/trading-framework/clock"
 	"github.com/marcuspeh/trading-framework/order"
@@ -92,18 +93,18 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Result, error) {
 		navErr error
 	)
 
-	g := goroutine.NewErrGroup()
-	g.Run(ctx, func() error {
+	var g errgroup.Group
+	g.Go(func() error {
 		var err error
 		bps, err = r.broker.GetPositions(ctx)
 		return err
 	})
-	g.Run(ctx, func() error {
+	g.Go(func() error {
 		var err error
 		bos, err = r.broker.GetOpenOrders(ctx)
 		return err
 	})
-	g.Run(ctx, func() error {
+	g.Go(func() error {
 		nav, navErr = r.broker.GetAccountNAV(ctx)
 		return nil
 	})
